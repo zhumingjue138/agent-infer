@@ -2,6 +2,8 @@
 
 本目录整理同一个 worker 部署下的两组 JiuwenSwarm 实验。
 
+逐条复制执行的完整命令见 [两场景手工命令手册](MANUAL_COMMANDS.md)。
+
 | 场景 | 请求路径 | 后端 metrics |
 | --- | --- | --- |
 | baseline | AgentBench → worker `8000` | worker `8000/metrics` |
