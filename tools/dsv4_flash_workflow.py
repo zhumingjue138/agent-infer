@@ -332,16 +332,13 @@ class Workflow:
                 self.env.get("EVAL_TIMEOUT", "3600"),
             ],
         )
-        resolved = json.loads((evaluation / "resolved-count.json").read_text(encoding="utf-8"))["resolved_instances"]
         self.state["runs"][scenario].update(
             performance_dir=str(run / "performance" / f"first-{self.count}"),
             evaluation_dir=str(evaluation),
             accuracy_log=str(self.logs / ("accuracy-" + scenario + ".log")),
-            resolved_instances=resolved,
             status="completed",
         )
         self.save()
-        print(f"[{scenario}] resolved_instances: {resolved}", flush=True)
 
     def run(self) -> Path:
         print(f"Workflow state: {self.output / 'workflow.json'}", flush=True)

@@ -85,7 +85,7 @@ bash examples/benchmarks/dsv4_flash_a3/run_all.sh program \
 总控首先打印 `results/dsv4-flash-a3/workflow-<UTC时间>-<PID>/workflow.json` 的实际路径。
 该文件记录当前阶段、每一步日志、服务 PID，以及两组 run、性能目录和精度目录。
 该目录的 `program-scheduling.used.json` 保存 router 实际收到的配置；`logs/accuracy-*.log`
-保存精度进度和成功解决任务数。各 run 目录仍含原始 benchmark 产物，不覆盖旧 run。
+保存原有精度输出；结果判读只看官方报告的成功解决任务数。各 run 目录仍含原始 benchmark 产物，不覆盖旧 run。
 底层 `run_bench.sh`、`start_router.sh` 通过前台模式交给总控等待；单独使用时仍保持原来的后台启动行为。
 
 ## 1. 准备环境
@@ -376,7 +376,6 @@ RUN_DIR/
       selection.json
       predictions.jsonl
       accuracy.log
-      resolved-count.json
 ```
 
 性能脚本从 `tasks/*/result.json` 读取实际结束时间，按
@@ -407,10 +406,9 @@ worker 冷启动在提交 benchmark 前完成，模型重载不计入 run wall�
 窗口指标中的 `vllm_*`、无对应原始样本的 TTFT / cache 指标可能为 `None`。
 这些值不代表 0；不要将整轮后端数值直接填入窗口报告。
 
-精度完成后只汇总官方报告的 `resolved_instances`，即成功解决的任务数量。
-辅助脚本打印 `resolved_instances: 数值`，并写入评测目录中的 `resolved-count.json`。
-总控还将这个数量记录到 `workflow.json` 对应场景的 `resolved_instances` 字段，便于对比两组。
-原始 harness 报告及实例日志保留作为依据。
+精度完成后，结果对比只看官方报告中的 `resolved_instances`，即成功解决的 task 数。
+原有评测脚本、日志和报告输出保持原样；读取这个字段的命令见手工命令手册。
+官方原始报告及实例日志保留作为依据。
 
 ## 6. 验证范围
 
@@ -468,4 +466,4 @@ python -m pytest -q \
 
 独立 Ruff、SPDX 和测试标签检查通过。两份文档共 67 个 Bash 命令块、21 段 Python 代码通过语法检查。
 
-精度汇总口径修正：只保留官方 `resolved_instances` 的成功解决任务数，覆盖 0 个和非 0 个解决任务的情况。
+结果判读说明：本次对比只看官方 `resolved_instances` 的成功解决 task 数；脚本行为保持原样。

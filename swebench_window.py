@@ -191,8 +191,10 @@ def evaluate(args):
     report_path = output / (selection["model_name"].replace("/", "__") + "." + selection["evaluation_id"] + ".json")
     report = read_json(report_path)
     resolved = report["resolved_instances"]
-    write_json(output / "resolved-count.json", {"resolved_instances": resolved})
-    print(f"resolved_instances: {resolved}")
+    window_size = selection["window_size"]
+    print(f"completed 子集精度 {resolved}/{len(predictions)} = {resolved / len(predictions):.2%}")
+    print(f"整个窗口解决率 {resolved}/{window_size} = {resolved / window_size:.2%}")
+    print(f"空补丁 {report['empty_patch_instances']}，评测错误 {report['error_instances']}")
     print(f"报告 {report_path}")
 
 

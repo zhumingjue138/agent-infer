@@ -383,16 +383,13 @@ model = rows[0]["model_name_or_path"].replace("/", "__")
 report_path = directory / f"{model}.{run_id}.json"
 report = json.loads(report_path.read_text(encoding="utf-8"))
 resolved = report["resolved_instances"]
-(directory / "resolved-count.json").write_text(
-    json.dumps({"resolved_instances": resolved}), encoding="utf-8"
-)
 print(f"resolved_instances: {resolved}")
 print("报告", report_path)
 PY
 ```
 
-最终只汇总 `resolved_instances`，即官方 harness 判定成功解决的任务数量，保存在 `resolved-count.json`。
-任务的 completed 状态用于选择待评对象；成功解决数量由评测报告给出。原始报告和实例日志保留以便核查。
+结果判读时，只看官方报告中的 `resolved_instances`，即成功解决的 task 数。
+上面的命令仅从报告读取并显示这个数量；已有评测脚本和原始报告保持原有输出形式。
 
 ## 6. TTL 场景：选择 Program 配置
 
@@ -866,16 +863,13 @@ model = rows[0]["model_name_or_path"].replace("/", "__")
 report_path = directory / f"{model}.{run_id}.json"
 report = json.loads(report_path.read_text(encoding="utf-8"))
 resolved = report["resolved_instances"]
-(directory / "resolved-count.json").write_text(
-    json.dumps({"resolved_instances": resolved}), encoding="utf-8"
-)
 print(f"resolved_instances: {resolved}")
 print("报告", report_path)
 PY
 ```
 
-最终只汇总 `resolved_instances`，即官方 harness 判定成功解决的任务数量，保存在 `resolved-count.json`。
-任务的 completed 状态用于选择待评对象；成功解决数量由评测报告给出。原始报告和实例日志保留以便核查。
+结果判读时，只看官方报告中的 `resolved_instances`，即成功解决的 task 数。
+上面的命令仅从报告读取并显示这个数量；已有评测脚本和原始报告保持原有输出形式。
 
 ## 11. 重连终端后恢复路径
 
@@ -900,7 +894,8 @@ echo "$RUN_B"
 
 ## 12. 结果范围和验证记录
 
-精度评测结束后，两组均只统计 `resolved_instances`，不再计算完成子集或整个窗口的精度比例。
+精度评测结束后，两组结果只看官方报告的 `resolved_instances`（成功解决的 task 数）。
+这里说明本次结果对比关注的字段，不改变原有脚本的计算、日志或报告内容。
 
 - `whole-run.txt` 是整轮指标；窗口 metrics 中同名 wall 字段是最早任务开始到第 256 个任务结束的跨度。
 - 普通吞吐使用入选任务 session 的请求；只有另加 `--window-throughput` 才会输出 `window_*` 扩展指标。
