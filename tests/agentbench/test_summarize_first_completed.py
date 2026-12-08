@@ -156,8 +156,9 @@ def test_accuracy_uses_the_same_window_with_failure_and_finish_time_ties(tmp_pat
     assert selection["window_size"] == 2
 
 
-def test_accuracy_reports_both_denominators(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("resolved", [0, 1])
+def test_accuracy_reports_only_resolved_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], resolved: int
 ) -> None:
     dataset = tmp_path / "instances.jsonl"
     dataset.write_text("", encoding="utf-8")
@@ -173,16 +174,19 @@ def test_accuracy_reports_both_denominators(
     monkeypatch.setattr(swebench_window, "version", lambda _: "4.1.0")
 
     def harness(*args, **kwargs):
-        (tmp_path / "dsv4.first-2-test.json").write_text(
-            json.dumps({"resolved_instances": 1, "empty_patch_instances": 0, "error_instances": 0}), encoding="utf-8"
-        )
+        (tmp_path / "dsv4.first-2-test.json").write_text(json.dumps({"resolved_instances": resolved}), encoding="utf-8")
 
     monkeypatch.setattr(swebench_window.subprocess, "run", harness)
     monkeypatch.setattr(swebench_window.sys, "argv", ["swebench_window.py", "evaluate", str(tmp_path)])
     swebench_window.main()
     output = capsys.readouterr().out
-    assert "1/1 = 100.00%" in output
-    assert "1/2 = 50.00%" in output
+    assert output.splitlines() == [
+        f"resolved_instances: {resolved}",
+        f"报告 {tmp_path / 'dsv4.first-2-test.json'}",
+    ]
+    assert json.loads((tmp_path / "resolved-count.json").read_text(encoding="utf-8")) == {
+        "resolved_instances": resolved
+    }
 
 
 def test_summary_reports_insufficient_completed_tasks(tmp_path: Path) -> None:

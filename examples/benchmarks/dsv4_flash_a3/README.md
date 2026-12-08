@@ -85,7 +85,7 @@ bash examples/benchmarks/dsv4_flash_a3/run_all.sh program \
 总控首先打印 `results/dsv4-flash-a3/workflow-<UTC时间>-<PID>/workflow.json` 的实际路径。
 该文件记录当前阶段、每一步日志、服务 PID，以及两组 run、性能目录和精度目录。
 该目录的 `program-scheduling.used.json` 保存 router 实际收到的配置；`logs/accuracy-*.log`
-保存精度进度和两个精度分母。各 run 目录仍含原始 benchmark 产物，不覆盖旧 run。
+保存精度进度和成功解决任务数。各 run 目录仍含原始 benchmark 产物，不覆盖旧 run。
 底层 `run_bench.sh`、`start_router.sh` 通过前台模式交给总控等待；单独使用时仍保持原来的后台启动行为。
 
 ## 1. 准备环境
@@ -238,7 +238,7 @@ bash examples/benchmarks/dsv4_flash_a3/run_harness.sh \
 这对应之前的 `mapfile -t IDS` 加 `python3 -m swebench.harness.run_evaluation` 命令：
 仅评测 predictions 中的 ID，默认 16 并发、3600 秒单例超时，无额外整体超时。
 脚本另生成唯一 harness run ID，避免不同 run 的 `first-256` 同名；实际值保存在 `harness-run-id.txt`。
-该方式直接运行 harness，不额外打印辅助脚本的两个精度分母；整个窗口的分母应从冻结的 `window.json` 取数。
+该方式直接运行 harness；结束后按手工命令手册读取官方报告的 `resolved_instances`，只汇总成功解决任务数。
 
 主仓 `vllm bench serve --agentinfer evaluate --result-path RUN_DIR --config CONFIG` 默认选择
 整轮 run 的 completed 任务，未按本目录的前 K 终态窗口筛选。若直接传入整个 3N run，
@@ -376,6 +376,7 @@ RUN_DIR/
       selection.json
       predictions.jsonl
       accuracy.log
+      resolved-count.json
 ```
 
 性能脚本从 `tasks/*/result.json` 读取实际结束时间，按
@@ -400,16 +401,16 @@ worker 冷启动在提交 benchmark 前完成，模型重载不计入 run wall�
 其中 `window_throughput.duration_seconds` 给出窗口时长。`window_*` 的分子包含未入选任务的请求，
 与只按入选任务 session 统计的分子不同。
 
-### 5.2 缺失指标与精度分母
+### 5.2 缺失指标与精度结果
 
 只有整轮起止快照的 vLLM 累计指标，无法还原第 K 个任务结束时的后端窗口增量。
 窗口指标中的 `vllm_*`、无对应原始样本的 TTFT / cache 指标可能为 `None`。
 这些值不代表 0；不要将整轮后端数值直接填入窗口报告。
 
-精度日志分别输出 `resolved / 窗口内 completed 数` 和 `resolved / K`。
-例如 K=256、其中 completed=185 时，前者分母为 185，整个窗口解决率分母仍为 256。
-空补丁仍属于 completed 清单，由 harness 计为未解决，不从分母删除。
-报告中的评测错误应结合实例日志处理。
+精度完成后只汇总官方报告的 `resolved_instances`，即成功解决的任务数量。
+辅助脚本打印 `resolved_instances: 数值`，并写入评测目录中的 `resolved-count.json`。
+总控还将这个数量记录到 `workflow.json` 对应场景的 `resolved_instances` 字段，便于对比两组。
+原始 harness 报告及实例日志保留作为依据。
 
 ## 6. 验证范围
 
@@ -466,3 +467,5 @@ python -m pytest -q \
 ```
 
 独立 Ruff、SPDX 和测试标签检查通过。两份文档共 67 个 Bash 命令块、21 段 Python 代码通过语法检查。
+
+精度汇总口径修正：只保留官方 `resolved_instances` 的成功解决任务数，覆盖 0 个和非 0 个解决任务的情况。

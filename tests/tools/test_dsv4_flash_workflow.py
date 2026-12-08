@@ -54,6 +54,11 @@ def fake_execution(workflow: Workflow, monkeypatch: pytest.MonkeyPatch, *, failu
             config = json.loads(Path(extra["BASE_CONFIG"]).read_text(encoding="utf-8"))
             config["prefill_cost_model"]["intercept_seconds"] = 999
             (target / "program-scheduling.calibrated.json").write_text(json.dumps(config), encoding="utf-8")
+        if name.startswith("accuracy-"):
+            evaluation = Path(command[command.index("evaluate") + 1])
+            evaluation.mkdir(parents=True, exist_ok=True)
+            count = 1 if name == "accuracy-baseline" else 0
+            (evaluation / "resolved-count.json").write_text(json.dumps({"resolved_instances": count}), encoding="utf-8")
 
     monkeypatch.setattr(workflow, "preflight", lambda: events.append("preflight"))
     monkeypatch.setattr(workflow, "start_service", service)
@@ -100,6 +105,8 @@ def test_both_runs_every_stage_in_order_and_uses_fresh_calibration(
     assert state["status"] == "completed"
     assert set(state["runs"]) == {"baseline", "program"}
     assert all(run["status"] == "completed" for run in state["runs"].values())
+    assert state["runs"]["baseline"]["resolved_instances"] == 1
+    assert state["runs"]["program"]["resolved_instances"] == 0
     assert state["services_kept"] is False
 
 

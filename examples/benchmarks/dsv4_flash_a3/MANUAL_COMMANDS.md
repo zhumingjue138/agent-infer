@@ -358,7 +358,7 @@ fi
 tail -f "$EVAL_A/accuracy.log"
 ```
 
-### 5.4 等待评分并查看两个分母
+### 5.4 等待评分并统计成功解决任务数
 
 在同一 Bash 会话等待评测退出。确认退出码为 0，再读取报告。
 
@@ -379,21 +379,20 @@ rows = [
     for line in (directory / "predictions.jsonl").read_text(encoding="utf-8").splitlines()
     if line.strip()
 ]
-window = json.loads((directory / "window.json").read_text(encoding="utf-8"))
 model = rows[0]["model_name_or_path"].replace("/", "__")
 report_path = directory / f"{model}.{run_id}.json"
 report = json.loads(report_path.read_text(encoding="utf-8"))
 resolved = report["resolved_instances"]
+(directory / "resolved-count.json").write_text(
+    json.dumps({"resolved_instances": resolved}), encoding="utf-8"
+)
+print(f"resolved_instances: {resolved}")
 print("报告", report_path)
-print(f"completed 子集精度 {resolved}/{len(rows)} = {resolved / len(rows):.2%}")
-print(f"整个窗口解决率 {resolved}/{len(window)} = {resolved / len(window):.2%}")
-print("空补丁", report["empty_patch_instances"])
-print("评测错误", report["error_instances"])
 PY
 ```
 
-评测错误需要结合实例日志核查，不能直接当作正常未解决任务。整窗口分母仍为 256；
-例如窗口中有 185 个 completed，两个分母分别是 185 和 256。
+最终只汇总 `resolved_instances`，即官方 harness 判定成功解决的任务数量，保存在 `resolved-count.json`。
+任务的 completed 状态用于选择待评对象；成功解决数量由评测报告给出。原始报告和实例日志保留以便核查。
 
 ## 6. TTL 场景：选择 Program 配置
 
@@ -842,7 +841,7 @@ fi
 tail -f "$EVAL_B/accuracy.log"
 ```
 
-### 10.4 等待评分并查看两个分母
+### 10.4 等待评分并统计成功解决任务数
 
 在同一 Bash 会话等待评测退出。确认退出码为 0，再读取报告。
 
@@ -863,21 +862,20 @@ rows = [
     for line in (directory / "predictions.jsonl").read_text(encoding="utf-8").splitlines()
     if line.strip()
 ]
-window = json.loads((directory / "window.json").read_text(encoding="utf-8"))
 model = rows[0]["model_name_or_path"].replace("/", "__")
 report_path = directory / f"{model}.{run_id}.json"
 report = json.loads(report_path.read_text(encoding="utf-8"))
 resolved = report["resolved_instances"]
+(directory / "resolved-count.json").write_text(
+    json.dumps({"resolved_instances": resolved}), encoding="utf-8"
+)
+print(f"resolved_instances: {resolved}")
 print("报告", report_path)
-print(f"completed 子集精度 {resolved}/{len(rows)} = {resolved / len(rows):.2%}")
-print(f"整个窗口解决率 {resolved}/{len(window)} = {resolved / len(window):.2%}")
-print("空补丁", report["empty_patch_instances"])
-print("评测错误", report["error_instances"])
 PY
 ```
 
-评测错误需要结合实例日志核查，不能直接当作正常未解决任务。整窗口分母仍为 256；
-例如窗口中有 185 个 completed，两个分母分别是 185 和 256。
+最终只汇总 `resolved_instances`，即官方 harness 判定成功解决的任务数量，保存在 `resolved-count.json`。
+任务的 completed 状态用于选择待评对象；成功解决数量由评测报告给出。原始报告和实例日志保留以便核查。
 
 ## 11. 重连终端后恢复路径
 
@@ -901,6 +899,8 @@ echo "$RUN_B"
 新终端中不能 wait 旧会话的子进程，应通过日志、manifest 和报告判断完成状态。
 
 ## 12. 结果范围和验证记录
+
+精度评测结束后，两组均只统计 `resolved_instances`，不再计算完成子集或整个窗口的精度比例。
 
 - `whole-run.txt` 是整轮指标；窗口 metrics 中同名 wall 字段是最早任务开始到第 256 个任务结束的跨度。
 - 普通吞吐使用入选任务 session 的请求；只有另加 `--window-throughput` 才会输出 `window_*` 扩展指标。
