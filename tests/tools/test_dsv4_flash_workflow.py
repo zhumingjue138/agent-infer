@@ -29,11 +29,13 @@ def fake_execution(workflow: Workflow, monkeypatch: pytest.MonkeyPatch, *, failu
     def service(name, command, url, extra=None):
         events.append("start-" + name)
         assert workflow.env["FOREGROUND"] == "1"
-        workflow.services.append((name, SimpleNamespace(name=name, pid=999)))
+        process = SimpleNamespace(name=name, pid=999 + len(events))
+        workflow.services.append((name, process))
         if name == "router":
             config = Path(command[-1])
             assert config == workflow.output / "program-scheduling.used.json"
             assert config.is_file()
+        return process
 
     def run_step(name, command, extra=None):
         events.append(name)
@@ -58,6 +60,7 @@ def fake_execution(workflow: Workflow, monkeypatch: pytest.MonkeyPatch, *, failu
     monkeypatch.setattr(workflow, "run_step", run_step)
     monkeypatch.setattr(workflow, "wait_ready", lambda *a: events.append("reuse-worker"))
     monkeypatch.setattr(workflow, "stop", lambda process: events.append("stop-" + process.name))
+    monkeypatch.setattr(workflow, "wait_worker_down", lambda: events.append("worker-port-closed"))
     return events
 
 
@@ -76,6 +79,9 @@ def test_both_runs_every_stage_in_order_and_uses_fresh_calibration(
         "pull-baseline",
         "accuracy-baseline",
         "calibrate",
+        "stop-worker",
+        "worker-port-closed",
+        "start-worker-program",
         "start-router",
         "bench-program",
         "summarize-program",
@@ -83,7 +89,7 @@ def test_both_runs_every_stage_in_order_and_uses_fresh_calibration(
         "pull-program",
         "accuracy-program",
         "stop-router",
-        "stop-worker",
+        "stop-worker-program",
     ]
     config = json.loads((workflow.output / "program-scheduling.used.json").read_text(encoding="utf-8"))
     assert config["prefill_cost_model"]["intercept_seconds"] == 999
@@ -233,3 +239,95 @@ def test_service_startup_exit_is_reported_immediately(tmp_path: Path) -> None:
 def test_window_larger_than_benchmark_is_rejected_before_launch(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="must not exceed"):
         Workflow(arguments(["baseline"]), root=tmp_path, env={"N": "1", "TASK_NUM": "3", "WINDOW_COUNT": "4"})
+
+
+def test_skip_calibration_still_cold_restarts_between_scenarios(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow = make_workflow(tmp_path, flags=("--skip-calibration",))
+    events = fake_execution(workflow, monkeypatch)
+    workflow.run()
+    assert "calibrate" not in events
+    assert events.index("accuracy-baseline") < events.index("stop-worker")
+    assert events.index("stop-worker") < events.index("worker-port-closed") < events.index("start-worker-program")
+    assert events.index("start-worker-program") < events.index("start-router") < events.index("bench-program")
+    assert workflow.state["worker_restarts"][0]["reason"] == "between measured scenarios"
+    assert workflow.state["worker_restarts"][0]["previous_pid"] != workflow.state["worker_restarts"][0]["new_pid"]
+    assert workflow.state["runs"]["baseline"]["worker_pid"] != workflow.state["runs"]["program"]["worker_pid"]
+
+
+def test_program_only_calibration_is_followed_by_a_cold_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workflow = make_workflow(tmp_path, scenario="program")
+    events = fake_execution(workflow, monkeypatch)
+    workflow.run()
+    assert events.index("calibrate") < events.index("stop-worker") < events.index("start-worker-program")
+    assert events.index("start-worker-program") < events.index("start-router") < events.index("bench-program")
+    assert workflow.state["worker_restarts"][0]["reason"] == "after calibration"
+
+
+def test_program_only_with_existing_config_needs_only_one_fresh_worker(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workflow = make_workflow(tmp_path, scenario="program", flags=("--skip-calibration",))
+    events = fake_execution(workflow, monkeypatch)
+    workflow.run()
+    assert events.count("start-worker") == 1
+    assert "start-worker-program" not in events
+    assert workflow.state["worker_restarts"] == []
+
+
+@pytest.mark.parametrize(
+    "scenario,flags",
+    [
+        ("both", ("--reuse-worker", "--skip-calibration")),
+        ("program", ("--reuse-worker",)),
+    ],
+)
+def test_unowned_workers_are_rejected_when_an_automatic_restart_is_needed(tmp_path: Path, scenario, flags) -> None:
+    with pytest.raises(ValueError, match="Cold-start workflow"):
+        make_workflow(tmp_path, scenario=scenario, flags=flags)
+
+
+def test_port_still_occupied_prevents_starting_the_next_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    workflow = make_workflow(tmp_path, flags=("--skip-calibration",))
+    events = fake_execution(workflow, monkeypatch)
+
+    def occupied():
+        raise RuntimeError("Worker port is still occupied")
+
+    monkeypatch.setattr(workflow, "wait_worker_down", occupied)
+    with pytest.raises(RuntimeError, match="still occupied"):
+        workflow.run()
+    assert "start-worker-program" not in events
+    assert "start-router" not in events
+    assert "bench-program" not in events
+    assert workflow.state["status"] == "failed"
+
+
+def test_shutdown_wait_accepts_a_closed_worker_port(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import tools.dsv4_flash_workflow as module
+
+    workflow = make_workflow(tmp_path)
+
+    def refused(*args, **kwargs):
+        raise ConnectionRefusedError()
+
+    monkeypatch.setattr(module.socket, "create_connection", refused)
+    workflow.wait_worker_down()
+
+
+def test_shutdown_wait_rejects_a_port_that_remains_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import nullcontext
+
+    import tools.dsv4_flash_workflow as module
+
+    workflow = make_workflow(tmp_path)
+    clock = iter([0, 0, 61])
+    monkeypatch.setattr(module.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    monkeypatch.setattr(module.socket, "create_connection", lambda *a, **k: nullcontext())
+    with pytest.raises(RuntimeError, match="still occupied"):
+        workflow.wait_worker_down()

@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -16,6 +17,7 @@ import urllib.request
 from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPERIMENT = Path("examples/benchmarks/dsv4_flash_a3")
@@ -24,7 +26,11 @@ EXPERIMENT = Path("examples/benchmarks/dsv4_flash_a3")
 def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenario", nargs="?", choices=("both", "baseline", "program"), default="both")
-    parser.add_argument("--reuse-worker", action="store_true", help="Use an already running worker; never stop it")
+    parser.add_argument(
+        "--reuse-worker",
+        action="store_true",
+        help="Single scenario only: use a manually cold-started worker; program also requires --skip-calibration",
+    )
     parser.add_argument("--skip-calibration", action="store_true", help="Use the supplied Program config unchanged")
     parser.add_argument("--program-config", type=Path, default=ROOT / "program-scheduling.json")
     parser.add_argument("--keep-services", action="store_true", help="Leave owned services running after success")
@@ -38,6 +44,13 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
 class Workflow:
     def __init__(self, args: argparse.Namespace, *, root: Path = ROOT, env: dict[str, str] | None = None):
         self.args = args
+        if args.reuse_worker and (
+            args.scenario == "both" or (args.scenario == "program" and not args.skip_calibration)
+        ):
+            raise ValueError(
+                "Cold-start workflow requires an owned worker; --reuse-worker supports only a single "
+                "baseline or program --skip-calibration after a manual cold start"
+            )
         self.root = root.resolve()
         self.env = dict(os.environ if env is None else env)
         self.python = sys.executable
@@ -67,11 +80,13 @@ class Workflow:
             FOREGROUND="1",
         )
         self.services: list[tuple[str, subprocess.Popen]] = []
+        self.worker_process: subprocess.Popen | None = None
         self.state = {
             "status": "running",
             "scenario": args.scenario,
             "window_count": self.count,
             "worker_reused": args.reuse_worker,
+            "worker_restarts": [],
             "steps": [],
             "services": [],
             "runs": {},
@@ -161,10 +176,12 @@ class Workflow:
             time.sleep(2)
         raise RuntimeError(f"{name} was not ready within {self.args.startup_timeout}s; see {self.logs}")
 
-    def start_service(self, name: str, command: list[str], base_url: str, extra: dict[str, str] | None = None) -> None:
+    def start_service(
+        self, name: str, command: list[str], base_url: str, extra: dict[str, str] | None = None
+    ) -> subprocess.Popen:
         if self.ready(base_url):
             raise RuntimeError(
-                f"{name} endpoint already serves {self.model}: {base_url}; use --reuse-worker for worker"
+                f"{name} endpoint already serves {self.model}: {base_url}; stop the existing service before a cold start"
             )
         entry = self.record(name, command)
         with Path(entry["log"]).open("wb") as log:
@@ -181,6 +198,40 @@ class Workflow:
         self.save()
         self.wait_ready(name, base_url, process)
         entry["status"] = "ready"
+        self.save()
+        return process
+
+    def wait_worker_down(self) -> None:
+        address = urlsplit(self.worker)
+        port = address.port or (443 if address.scheme == "https" else 80)
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            try:
+                with socket.create_connection((address.hostname, port), timeout=2):
+                    pass
+            except ConnectionRefusedError:
+                return
+            time.sleep(1)
+        raise RuntimeError(f"Worker port is still occupied after shutdown: {self.worker}")
+
+    def restart_worker(self, reason: str) -> None:
+        old = self.worker_process
+        if old is None:
+            raise RuntimeError("Cannot cold-restart a worker that this workflow did not start")
+        print(f"Cold-starting worker: {reason}", flush=True)
+        self.stop(old)
+        self.services = [(name, process) for name, process in self.services if process is not old]
+        self.worker_process = None
+        for service in self.state["services"]:
+            if service["pid"] == old.pid:
+                service["status"] = "stopped"
+        self.save()
+        self.wait_worker_down()
+        # A different service name keeps the original worker log intact.
+        self.worker_process = self.start_service("worker-program", self.command("start_worker.sh"), self.worker)
+        self.state["worker_restarts"].append(
+            {"reason": reason, "previous_pid": old.pid, "new_pid": self.worker_process.pid}
+        )
         self.save()
 
     def preflight(self) -> None:
@@ -223,6 +274,9 @@ class Workflow:
                 config = calibration / "program-scheduling.calibrated.json"
                 if not config.is_file():
                     raise RuntimeError(f"Calibration did not produce router config: {config}")
+            if self.args.scenario == "both" or not self.args.skip_calibration:
+                reason = "after calibration" if not self.args.skip_calibration else "between measured scenarios"
+                self.restart_worker(reason)
             # Preserve exactly what this router receives, including non-fitted settings.
             snapshot = self.output / "program-scheduling.used.json"
             shutil.copyfile(config, snapshot)
@@ -231,7 +285,11 @@ class Workflow:
             self.start_service("router", self.command("start_router.sh", str(snapshot)), self.router)
 
         run = self.root / "results" / f"motor-jiuwen-{self.task_num}x{self.n}-{scenario}-{self.stamp}"
-        self.state["runs"][scenario] = {"run_dir": str(run)}
+        self.state["runs"][scenario] = {
+            "run_dir": str(run),
+            "worker_pid": self.worker_process.pid if self.worker_process is not None else None,
+            "worker_reused": self.args.reuse_worker,
+        }
         self.save()
         self.run_step(
             "bench-" + scenario,
@@ -290,7 +348,7 @@ class Workflow:
             if self.args.reuse_worker:
                 self.wait_ready("worker", self.worker)
             else:
-                self.start_service("worker", self.command("start_worker.sh"), self.worker)
+                self.worker_process = self.start_service("worker", self.command("start_worker.sh"), self.worker)
             scenarios = ("baseline", "program") if self.args.scenario == "both" else (self.args.scenario,)
             for scenario in scenarios:
                 self.run_scenario(scenario)

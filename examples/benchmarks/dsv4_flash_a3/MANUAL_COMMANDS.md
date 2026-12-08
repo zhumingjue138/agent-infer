@@ -53,8 +53,9 @@ Docker daemon 需支持运行所用的 linux/amd64 SWE-bench 镜像。
 
 ## 2. 在终端 1 启动 worker
 
-两组场景使用相同 worker。以下命令前台运行，直到日志表明服务已启动后，再去终端 2 执行后续步骤。
-已有符合这份配置的 worker 时，可直接进入接口检查。
+两组使用相同启动参数，但每组 benchmark 前都要求冷启动 worker。这里先启动基线使用的 worker。
+以下命令前台运行，直到日志表明服务已启动后，再去终端 2 执行后续步骤。
+已有 worker 应先停止并确认 DP/TP 子进程退出，再重新启动；TTL 场景的重启步骤见第 6.3 节。
 
 ```bash
 export OMP_PROC_BIND=false
@@ -167,32 +168,62 @@ PY
 
 ## 4. 基线场景：取前 2N 个结束任务统计性能
 
-先保留整轮指标，再输出窗口的文本指标和 JSON 清单。
+当时使用的主统计命令就是下面这一条。它读取已有 run，直接在终端打印指标。
+
+```bash
+python3 -m tools.summarize_first_completed "$RUN_A" \
+  --count 256 \
+  --include-failed \
+  --format metrics
+```
+
+输出为 `指标名: 数值`，主要包括以下内容。
+
+| 指标 | 统计内容 |
+| --- | --- |
+| `completed_tasks`、`failed_tasks` | 最早结束的 256 个任务中成功与失败任务数，二者之和为 256 |
+| `mean_task_duration_seconds`、`p50/p95/p99_task_duration_seconds` | 入选任务的耗时统计 |
+| `run_wall_time_seconds` | 全部任务中最早 started_at 到入选第 256 个 finished_at 的时间跨度 |
+| `requests`、`input_tokens`、`output_tokens` | 入选任务 session 对应的请求、输入和输出 token |
+| `*_throughput_per_second` | 上述请求或 token 数除以这个窗口 wall |
+| `latency_*`、`ttft_*` | 入选任务请求的时延和 TTFT 分布 |
+| `vllm_*` 等缺失字段 | 无法从窗口原始记录还原时可能显示 None，不能按 0 理解 |
+
+没有 `--output` 时仅打印到终端，不保存文件。
+即使不带 `--window-throughput`，此命令也会输出普通吞吐和 wall；该选项用于增加另一套 `window_*` 扩展指标。
+这份主结果只按入选任务的 session 聚合，不把未入选任务的请求算入普通请求/token 指标。
+
+为后续核对性能和精度窗口，另保存入选任务的 JSON 清单。该命令只读取结果，不重跑模型。
+下一节的清单一致性检查会读取这个文件。
 
 ```bash
 mkdir -p "$RUN_A/performance/first-256"
 
 python3 -m tools.summarize_first_completed "$RUN_A" \
-  --format metrics \
-  --output "$RUN_A/performance/whole-run.txt"
-
-python3 -m tools.summarize_first_completed "$RUN_A" \
   --count 256 \
   --include-failed \
-  --format metrics \
-  --window-throughput \
-  --output "$RUN_A/performance/first-256/metrics.txt"
-
-python3 -m tools.summarize_first_completed "$RUN_A" \
-  --count 256 \
-  --include-failed \
-  --window-throughput \
   --output "$RUN_A/performance/first-256/summary.json"
-
-cat "$RUN_A/performance/first-256/metrics.txt"
 ```
 
-三条统计命令均成功后继续。`--include-failed` 必须保留，否则会变成选最早成功的 256 个任务。
+如需保存刚才同口径的文本指标，增加 `--output`；这是可选的落盘操作。
+
+```bash
+python3 -m tools.summarize_first_completed "$RUN_A" \
+  --count 256 \
+  --include-failed \
+  --format metrics \
+  --output "$RUN_A/performance/first-256/metrics.txt"
+```
+
+可选：另存整轮指标用于核对，整轮结果与前 256 窗口结果分开保存。
+
+```bash
+python3 -m tools.summarize_first_completed "$RUN_A" \
+  --format metrics \
+  --output "$RUN_A/performance/whole-run.txt"
+```
+
+`--include-failed` 必须保留，否则会变成选最早成功的 256 个任务。
 
 ## 5. 基线场景：准备精度窗口、镜像和评分
 
@@ -295,7 +326,7 @@ with open(sys.argv[1], encoding="utf-8") as stream:
 ' "$EVAL_A/predictions.jsonl"
 )
 if [[ -n "$EVAL_RUN_A" ]] && (( ${#IDS_A[@]} > 0 )) && \
-  python3 -c 'import swebench, docker; assert docker.from_env().ping(); print("??????")'; then
+  python3 -c 'import swebench, docker; assert docker.from_env().ping(); print("评测环境正常")'; then
   printf '%s\n' "$EVAL_RUN_A" > "$EVAL_A/harness-run-id.txt"
   cd "$EVAL_A"
 
@@ -316,7 +347,7 @@ if [[ -n "$EVAL_RUN_A" ]] && (( ${#IDS_A[@]} > 0 )) && \
   echo "日志 $EVAL_A/accuracy.log"
   cd "$AGENTINFER_DIR"
 else
-  echo "?????????????????" >&2
+  echo "输入或评测环境检查失败，未启动评分" >&2
   false
 fi
 ```
@@ -366,10 +397,10 @@ PY
 
 ## 6. TTL 场景：选择 Program 配置
 
-先确认基线 benchmark 和精度评测已结束，worker 仍在运行。两组不同时跑负载。
-TTL 场景使用同样的 worker；如果 worker 已停止，重新执行第 2 节并确认接口就绪。
+先确认基线 benchmark 和精度评测已结束。两组不同时跑负载，并在 TTL benchmark 前完整重启 worker。
+需要重新校准时，可在空闲的上一组 worker 上采集；采集完成后仍须冷启动，避免校准预热影响 TTL benchmark。
 
-下面 6.1 和 6.2 选择一条路径。已有 JSON 时，执行 6.1 后直接进入第 7 节。
+下面 6.1 和 6.2 选择一条路径。之后两条路径都必须执行第 6.3 节，再进入第 7 节。
 
 ### 6.1 使用现成的 JSON
 
@@ -451,6 +482,85 @@ python3 -m json.tool "$PROGRAM_CONFIG_PATH"
 
 后续 router 必须读取这里生成的 calibrated 文件；不要又将 PROGRAM_CONFIG_PATH 改回基础 JSON。
 校准的容量发现、矩阵和稀疏注意力注意事项见 [校准文档](../../../tools/calibration/README.md)。
+
+### 6.3 TTL benchmark 前冷启动 worker（必做）
+
+在终端 1 按 Ctrl+C 停止上一组 worker，等命令返回 shell，并确认属于这组的 DP/TP 子进程已退出。
+终端 2 检查 8000 端口已经释放；最多等待 60 秒，未释放就先检查旧服务，不继续启动下一组。
+
+```bash
+python3 - <<'PY'
+import socket
+import time
+
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline:
+    try:
+        with socket.create_connection(("127.0.0.1", 8000), timeout=2):
+            pass
+    except ConnectionRefusedError:
+        print("旧 worker 的 8000 端口已释放")
+        break
+    time.sleep(1)
+else:
+    raise SystemExit("8000 端口仍被占用，停止后续步骤并检查旧 worker")
+PY
+
+npu-smi info
+```
+
+结合原 worker 日志和 NPU 进程信息，确认上一组的 DP/TP 进程及占用已经释放。
+端口检查只确认监听已结束，不能代替子进程和 NPU 状态核对。
+然后在终端 1 重新加载同一模型，完整执行以下命令。
+
+```bash
+export OMP_PROC_BIND=false
+export OMP_NUM_THREADS=10
+export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
+export HCCL_BUFFSIZE=1024
+export TASK_QUEUE_ENABLE=1
+export HCCL_OP_EXPANSION_MODE="AIV"
+
+vllm serve /home/models/Eco-Tech/DeepSeek-V4-Flash-0731-w8a8 \
+    --max-model-len 1048576 \
+    --max-num-batched-tokens 10240 \
+    --served-model-name dsv4 \
+    --gpu-memory-utilization 0.9 \
+    --max-num-seqs 64 \
+    --data-parallel-size 4 \
+    --tensor-parallel-size 4 \
+    --prefill-context-parallel-size 1 \
+    --enable-expert-parallel \
+    --tokenizer-mode deepseek_v4 \
+    --tool-call-parser deepseek_v4 \
+    --enable-auto-tool-choice \
+    --reasoning-parser deepseek_v4 \
+    --model-loader-extra-config='{"enable_multithread_load": true, "num_threads": 128}' \
+    --quantization ascend \
+    --port 8000 \
+    --block-size 32 \
+    --attention_config.indexer_kv_dtype int8 \
+    --speculative-config '{"method":"dspark","num_speculative_tokens":7,"enforce_eager":true}' \
+    --compilation-config '{"cudagraph_mode": "FULL_DECODE_ONLY"}' \
+    --additional-config '{
+        "ascend_compilation_config": {
+            "enable_npugraph_ex": true,
+            "enable_static_kernel": false
+        },
+        "enable_cpu_binding": true,
+        "multistream_overlap_shared_expert": true
+    }'
+```
+
+终端 2 确认新 worker 就绪后再启动 router。
+
+```bash
+curl -fsS http://127.0.0.1:8000/v1/models
+curl -fsS http://127.0.0.1:8000/metrics > /dev/null
+```
+
+使用现成 JSON 时，直接在两组之间执行这一重启；重新校准时，在校准和合并完成后执行。
+冷启动以重建 worker 及其 DP/TP 进程为准，模型文件、镜像和评测产物可保留复用。
 
 ## 7. TTL 场景：启动 router
 
@@ -558,32 +668,46 @@ PY
 
 ## 9. TTL 场景：取前 2N 个结束任务统计性能
 
-先保留整轮指标，再输出窗口的文本指标和 JSON 清单。
+当时使用的主统计命令就是下面这一条。它读取已有 run，直接在终端打印指标。
+
+```bash
+python3 -m tools.summarize_first_completed "$RUN_B" \
+  --count 256 \
+  --include-failed \
+  --format metrics
+```
+
+为后续核对性能和精度窗口，另保存入选任务的 JSON 清单。该命令只读取结果，不重跑模型。
+下一节的清单一致性检查会读取这个文件。
 
 ```bash
 mkdir -p "$RUN_B/performance/first-256"
 
 python3 -m tools.summarize_first_completed "$RUN_B" \
-  --format metrics \
-  --output "$RUN_B/performance/whole-run.txt"
-
-python3 -m tools.summarize_first_completed "$RUN_B" \
   --count 256 \
   --include-failed \
-  --format metrics \
-  --window-throughput \
-  --output "$RUN_B/performance/first-256/metrics.txt"
-
-python3 -m tools.summarize_first_completed "$RUN_B" \
-  --count 256 \
-  --include-failed \
-  --window-throughput \
   --output "$RUN_B/performance/first-256/summary.json"
-
-cat "$RUN_B/performance/first-256/metrics.txt"
 ```
 
-三条统计命令均成功后继续。`--include-failed` 必须保留，否则会变成选最早成功的 256 个任务。
+如需保存刚才同口径的文本指标，增加 `--output`；这是可选的落盘操作。
+
+```bash
+python3 -m tools.summarize_first_completed "$RUN_B" \
+  --count 256 \
+  --include-failed \
+  --format metrics \
+  --output "$RUN_B/performance/first-256/metrics.txt"
+```
+
+可选：另存整轮指标用于核对，整轮结果与前 256 窗口结果分开保存。
+
+```bash
+python3 -m tools.summarize_first_completed "$RUN_B" \
+  --format metrics \
+  --output "$RUN_B/performance/whole-run.txt"
+```
+
+`--include-failed` 必须保留，否则会变成选最早成功的 256 个任务。
 
 ## 10. TTL 场景：准备精度窗口、镜像和评分
 
@@ -686,7 +810,7 @@ with open(sys.argv[1], encoding="utf-8") as stream:
 ' "$EVAL_B/predictions.jsonl"
 )
 if [[ -n "$EVAL_RUN_B" ]] && (( ${#IDS_B[@]} > 0 )) && \
-  python3 -c 'import swebench, docker; assert docker.from_env().ping(); print("??????")'; then
+  python3 -c 'import swebench, docker; assert docker.from_env().ping(); print("评测环境正常")'; then
   printf '%s\n' "$EVAL_RUN_B" > "$EVAL_B/harness-run-id.txt"
   cd "$EVAL_B"
 
@@ -707,7 +831,7 @@ if [[ -n "$EVAL_RUN_B" ]] && (( ${#IDS_B[@]} > 0 )) && \
   echo "日志 $EVAL_B/accuracy.log"
   cd "$AGENTINFER_DIR"
 else
-  echo "?????????????????" >&2
+  echo "输入或评测环境检查失败，未启动评分" >&2
   false
 fi
 ```
@@ -779,7 +903,9 @@ echo "$RUN_B"
 ## 12. 结果范围和验证记录
 
 - `whole-run.txt` 是整轮指标；窗口 metrics 中同名 wall 字段是最早任务开始到第 256 个任务结束的跨度。
-- 普通吞吐使用入选任务 session 的请求；`window_*` 使用相同时间区间内结束的全部请求，可能包含未入选任务。
+- 普通吞吐使用入选任务 session 的请求；只有另加 `--window-throughput` 才会输出 `window_*` 扩展指标。
+- `window_*` 使用相同时间区间内结束的全部请求，可能包含未入选任务，比较时不要混用两套分子。
+- worker 冷启动发生在 benchmark 提交前，模型重载时间不计入该 run 的 wall。
 - 没有窗口后端采样时，`vllm_*` 等指标可能为 None，不能填 0 或套用整轮数值。
 - 统计和精度各自从同一个原始 run 筛选，按 `(finished_at, task_position, instance_id)` 排序；本文另做清单一致性检查。
 - 本地镜像检查通过时，手动跳过 pull；不要再执行总控流程中的镜像下载步骤。

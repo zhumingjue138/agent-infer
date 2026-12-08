@@ -1,6 +1,6 @@
 # A3 上的 DeepSeek-V4-Flash 两场景运行步骤
 
-本目录整理同一个 worker 部署下的两组 JiuwenSwarm 实验。
+本目录整理使用相同 worker 启动配置、每组 benchmark 前冷启动的两组 JiuwenSwarm 实验。
 
 逐条复制执行的完整命令见 [两场景手工命令手册](MANUAL_COMMANDS.md)。
 
@@ -38,11 +38,13 @@ tail -f workflow-all.log
 1. 检查依赖，启动 worker 并等待 `/v1/models` 中的 `dsv4` 就绪。
 2. 跑完 baseline benchmark，确认 run 已结束。
 3. 统计最早结束的 256 个终态任务，冻结相同精度窗口，下载镜像并等待精度评测结束。
-4. 在同一个空闲 worker 上完成 prefill/decode 校准，合并基础配置并启动 router，等待就绪。
+4. 按需在空闲旧 worker 上校准并合并配置，然后停止旧 worker、等待端口释放、重启 worker，最后启动 router。
 5. 跑完 program benchmark，执行相同的窗口统计、镜像下载和精度评测。
 6. 保存状态与产物路径，关闭本脚本启动的 router 和 worker。
 
 各阶段按顺序等待完成；benchmark 期间不会并行运行精度测试。
+两个场景之间必须冷启动 worker。重新校准也会预热服务，所以总控在校准后重启，再进行 TTL benchmark。
+使用现成 JSON 时，同样在两个场景之间重启；单独运行 program 且跳过校准时，新启动的 worker 可直接用于 benchmark。
 精度底层仍调用你确认的官方 harness 命令，默认 16 并发、3600 秒单用例超时。
 总控不增加 benchmark 或精度的整体超时；`--startup-timeout` 默认 1800 秒，仅用于等待服务启动。
 
@@ -53,10 +55,12 @@ bash examples/benchmarks/dsv4_flash_a3/run_all.sh baseline
 bash examples/benchmarks/dsv4_flash_a3/run_all.sh program
 ```
 
-已经手动启动 worker 时，显式复用它。总控不会停止这个已有 worker。
+严格冷启动自动流程由总控自己启动和重启 worker，`both --reuse-worker` 会被拒绝。
+只有已手工冷启动的单场景可以显式复用；program 还必须跳过校准。总控不会停止这个已有 worker，
+也无法验证它此前是否处理过推理请求。
 
 ```bash
-bash examples/benchmarks/dsv4_flash_a3/run_all.sh both --reuse-worker
+bash examples/benchmarks/dsv4_flash_a3/run_all.sh program --skip-calibration --reuse-worker
 ```
 
 仓库根目录的 [program-scheduling.json](../../../program-scheduling.json) 保存所提供的历史配置，
@@ -120,9 +124,9 @@ python3 -c 'from importlib.metadata import version; import docker; print(version
 脚本从自身位置定位仓库根目录。相对 run 路径也相对于仓库根目录解释；推荐复用脚本保存的绝对路径。
 默认 `PYTHON_BIN=python3`，可通过环境变量指定容器内的其他解释器。
 
-## 2. 启动共享 worker
+## 2. 启动基线 worker
 
-两场景复用同一份 worker 启动脚本。默认 DP=4、TP=4，其余参数保留提供的启动配置。
+两场景使用相同的启动脚本和参数，但应使用冷启动后的不同 worker 进程。默认 DP=4、TP=4。
 
 ```bash
 mkdir -p logs/dsv4-flash-a3
@@ -169,11 +173,12 @@ bash examples/benchmarks/dsv4_flash_a3/summarize.sh "$RUN_BASE"
 python3 -m tools.summarize_first_completed "$RUN_BASE" \
   --count 256 \
   --include-failed \
-  --format metrics \
-  --window-throughput
+  --format metrics
 ```
 
-包装脚本同时保存完整 run 指标、窗口指标和入选任务清单，输出位置见后文。
+此命令在终端直接打印 `指标名: 数值`；没有 `--output` 不会落盘。
+请求和 token 按入选任务 session 聚合，吞吐分母为该窗口 wall。包装脚本额外保存整轮指标和清单，
+并增加 `window_*` 扩展字段；普通字段与上面的主命令相同。输出位置见后文。
 如需其他任务数，可用 `summarize.sh "$RUN_BASE" 200`；精度也要将 `WINDOW_COUNT` 设为相同值。
 
 ### 3.3 冻结精度窗口并提前下载镜像
@@ -244,7 +249,9 @@ bash examples/benchmarks/dsv4_flash_a3/run_harness.sh \
 
 ### 4.1 校准并生成调度配置
 
-保持共享 worker 在 `8000` 运行。prefill 与 decode 均固定到 DP rank 0。
+校准时保持空闲 worker 在 `8000` 运行。prefill 与 decode 均固定到 DP rank 0。
+校准完成后、启动 TTL router 和 benchmark 前，完整重启 worker；手工步骤见
+[命令手册第 6.3 节](MANUAL_COMMANDS.md)。
 采集矩阵保留提供的 prompt lengths、batch sizes、context lengths、repeats 和输出 token 数。
 
 ```bash
@@ -384,6 +391,7 @@ RUN_DIR/
 | 普通 request / token 指标及吞吐 | 入选 K 个任务的 session 请求；分母为上面的窗口 wall |
 | `window_*` 指标 | 在同一时间区间内结束的全部请求，包含尚未结束任务的请求 |
 
+worker 冷启动在提交 benchmark 前完成，模型重载不计入 run wall。
 普通 AgentBench 整轮 wall 从 `manifest.created_at` 计时，终点包含任务执行后的代理关闭和部分证据采集。
 辅助脚本的窗口 wall 使用任务时间边界，沿用其已有字段名。因此即使取全部任务，也可能与整轮 wall 不同，
 不能将两种吞吐直接当成同一口径比较。Terminal-Bench 另有扣除镜像准备时长的规则。
@@ -442,3 +450,19 @@ python -m pytest -q \
 本地还用假进程验证前台模式：benchmark 的退出码 7、router 的退出码 9 均传回调用方；
 九个 Shell 文件通过 `bash -n`。该检查未启动真实模型或 router。
 新增文件的 pre-commit Ruff hook 在安装隔离环境时也未完成；独立执行的 Ruff 检查与格式检查通过。
+
+冷启动修正新增验证：两组使用不同 worker PID；重新校准之后仍会重启；端口未释放时禁止启动下一组；
+需自动重启的场景禁止复用不属于本流程的 worker。实际冷启动效果仍需在 A3 上验证。
+
+冷启动修正的本地测试命令和结果如下；该测试使用假服务进程验证控制流程，不代替真实 A3 测试。
+
+```bash
+python -m pytest -q \
+  tests/tools/test_dsv4_flash_workflow.py \
+  tests/agentbench/test_summarize_first_completed.py \
+  tests/tools/test_export_program_config.py \
+  --basetemp .test-tmp-cold-release --tb=short
+# 36 passed
+```
+
+独立 Ruff、SPDX 和测试标签检查通过。两份文档共 67 个 Bash 命令块、21 段 Python 代码通过语法检查。
