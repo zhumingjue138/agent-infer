@@ -1,0 +1,33 @@
+{
+  "program_scheduling_enable_key": "vllm_xargs.agentic_context",
+  "binding_only": false,
+  "global_queue": false,
+  "cross_rank_headroom_ratio": 2,
+  "resume_order": "mru",
+  "token_capacity_per_dp_rank": 1457130,
+  "low_watermark_ratio": 0.95,
+  "high_watermark_ratio": 1,
+  "max_active_programs_per_target": 32,
+  "admission_waiting_request_threshold": 1,
+  "metrics_interval_seconds": 1,
+  "max_acting_ttl_seconds": 60,
+  "paused_retention_ttl_seconds": 3600,
+  "force_resume_timeout_seconds": 180,
+  "queue_timeout_seconds": 210,
+  "max_segment_rounds": 8,
+  "decode_buffer_tokens": 100,
+  "shared_prefix_freshness_warmup_seconds": 100,
+  "shared_prefix_freshness_kv_turnovers": 2,
+  "enable_batch_gain_admission": false,
+  "prefill_cost_model": {
+    "intercept_seconds": 0.1724015053012305,
+    "linear_seconds_per_1k_tokens": 0.11968710311838236,
+    "quadratic_seconds_per_1k_tokens_squared": 0.0003408431695404549,
+    "decode_throughput_alpha": 0.2
+  },
+  "decode_throughput_model": {
+    "fixed_step_seconds": 0.006125228979318169,
+    "batch_step_seconds_per_request": 0.00032310365917840905,
+    "context_step_seconds_per_token": 9.437001038462902e-10
+  }
+}

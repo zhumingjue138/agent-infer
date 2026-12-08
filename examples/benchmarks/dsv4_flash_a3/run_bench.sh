@@ -21,7 +21,7 @@ fi
 mkdir -p -- "${STATE_DIR}" "${LOG_DIR}"
 LOG_FILE="${LOG_DIR}/bench-${SCENARIO}-${STAMP}.log"
 
-nohup vllm bench serve --agentinfer run \
+COMMAND=(vllm bench serve --agentinfer run \
     --task-num "${TASK_NUM}" \
     --max-concurrency "${N}" \
     --timeout "${BENCH_TIMEOUT}" \
@@ -32,10 +32,14 @@ nohup vllm bench serve --agentinfer run \
     --agent-executable jiuwenswarm \
     --agent-profile code.normal \
     --endpoint /v1/chat/completions \
-    --model "${MODEL_NAME}" \
-    > "${LOG_FILE}" 2>&1 < /dev/null &
-BENCH_PID=$!
+    --model "${MODEL_NAME}")
 printf '%s\n' "${RUN_DIR}" > "${STATE_DIR}/latest-${SCENARIO}.txt"
+if [[ "${FOREGROUND:-0}" == 1 ]]; then
+    printf 'Scenario=%s\nRUN_DIR=%s\n' "${SCENARIO}" "${RUN_DIR}"
+    exec "${COMMAND[@]}"
+fi
+nohup "${COMMAND[@]}" > "${LOG_FILE}" 2>&1 < /dev/null &
+BENCH_PID=$!
 printf '%s\n' "${BENCH_PID}" > "${LOG_FILE}.pid"
 printf 'Scenario=%s\nPID=%s\nRUN_DIR=%s\nLog=%s\n' \
     "${SCENARIO}" "${BENCH_PID}" "${RUN_DIR}" "${LOG_FILE}"

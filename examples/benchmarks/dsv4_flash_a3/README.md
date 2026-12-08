@@ -14,6 +14,74 @@
 分支名为 `dsv4-flash-W4A8`，本次提供的实际 worker 命令使用
 `DeepSeek-V4-Flash-0731-w8a8`。脚本按这条实际命令保留模型路径，可用 `MODEL_PATH` 覆盖。
 
+## 一键运行完整流程
+
+先完成第 1 节的环境准备。在同一个 Linux 容器内提供模型、JiuwenSwarm、router 二进制、
+SWE-bench 4.1.0、数据集和可访问的 Docker daemon。总控脚本会先检查这些依赖。
+
+在仓库根目录执行，`ROUTER_DIR` 改为实际编译 router 的目录。
+
+```bash
+export ROUTER_DIR=/path/to/your/vllm-router
+export MODEL_PATH=/home/models/Eco-Tech/DeepSeek-V4-Flash-0731-w8a8
+
+nohup bash examples/benchmarks/dsv4_flash_a3/run_all.sh both \
+  > workflow-all.log 2>&1 < /dev/null &
+echo "workflow PID=$!"
+tail -f workflow-all.log
+```
+
+默认 N=128、总任务数 384、窗口任务数 256。完整执行顺序如下。
+
+1. 检查依赖，启动 worker 并等待 `/v1/models` 中的 `dsv4` 就绪。
+2. 跑完 baseline benchmark，确认 run 已结束。
+3. 统计最早结束的 256 个终态任务，冻结相同精度窗口，下载镜像并等待精度评测结束。
+4. 在同一个空闲 worker 上完成 prefill/decode 校准，合并基础配置并启动 router，等待就绪。
+5. 跑完 program benchmark，执行相同的窗口统计、镜像下载和精度评测。
+6. 保存状态与产物路径，关闭本脚本启动的 router 和 worker。
+
+各阶段按顺序等待完成；benchmark 期间不会并行运行精度测试。
+精度底层仍调用你确认的官方 harness 命令，默认 16 并发、3600 秒单用例超时。
+总控不增加 benchmark 或精度的整体超时；`--startup-timeout` 默认 1800 秒，仅用于等待服务启动。
+
+也可以单独运行一个场景。
+
+```bash
+bash examples/benchmarks/dsv4_flash_a3/run_all.sh baseline
+bash examples/benchmarks/dsv4_flash_a3/run_all.sh program
+```
+
+已经手动启动 worker 时，显式复用它。总控不会停止这个已有 worker。
+
+```bash
+bash examples/benchmarks/dsv4_flash_a3/run_all.sh both --reuse-worker
+```
+
+仓库根目录的 [program-scheduling.json](../../../program-scheduling.json) 保存所提供的历史配置，
+包含 `binding_only=false`、`global_queue=false`、1457130 容量、TTL、队列和
+`decode_throughput_alpha=0.2` 等设置。默认以它为基础重新校准，仅替换六个拟合系数。
+容量配置应对应当前 worker 的实际部署；容量发现与覆盖方法见第 4.1 节链接的校准文档。
+
+要直接使用这份历史系数，可以跳过重新校准。
+
+```bash
+bash examples/benchmarks/dsv4_flash_a3/run_all.sh both --skip-calibration
+# 或显式指定另一份配置
+bash examples/benchmarks/dsv4_flash_a3/run_all.sh program \
+  --skip-calibration --program-config "$PWD/program-scheduling.json"
+```
+
+默认结束后清理自己启动的服务，异常或中断时也会停止自己的服务和当前阶段的子进程组。
+某个阶段失败会停止后续阶段，日志和已生成产物会保留。
+若希望成功后保留本脚本启动的服务，添加 `--keep-services`；失败时仍会清理。
+不要同时启动多个使用同一 worker/router 端口的总控流程。
+
+总控首先打印 `results/dsv4-flash-a3/workflow-<UTC时间>-<PID>/workflow.json` 的实际路径。
+该文件记录当前阶段、每一步日志、服务 PID，以及两组 run、性能目录和精度目录。
+该目录的 `program-scheduling.used.json` 保存 router 实际收到的配置；`logs/accuracy-*.log`
+保存精度进度和两个精度分母。各 run 目录仍含原始 benchmark 产物，不覆盖旧 run。
+底层 `run_bench.sh`、`start_router.sh` 通过前台模式交给总控等待；单独使用时仍保持原来的后台启动行为。
+
 ## 1. 准备环境
 
 下面的命令在 Linux Bash 中执行。在你现有的 vLLM / vLLM-Ascend 镜像内准备此分支、模型和 JiuwenSwarm。
@@ -70,7 +138,7 @@ curl -fsS http://127.0.0.1:8000/metrics > /dev/null
 ```
 
 请顺序运行两个 benchmark，并在空闲 worker 上校准。保留镜像版本、worker 日志、是否重启及缓存状态，
-便于解释两组结果。这里没有自动重启或清理 worker。
+便于解释两组结果。本节手动启动方式不会自动重启或清理 worker；总控方式的清理规则见前文。
 
 ## 3. 基线场景
 
@@ -356,3 +424,19 @@ python -m pytest -q \
 本次整理未在 A3 上执行模型加载、完整校准、384 任务 benchmark 或 Docker 精度评测；
 这些操作需要实际模型、现有镜像、JiuwenSwarm、router 二进制和评测 Docker 环境。
 本目录不包含实测性能或精度结论。
+
+新增总控流程另执行以下 CPU 测试，结果为 28 passed。
+
+```bash
+python -m pytest -q \
+  tests/tools/test_dsv4_flash_workflow.py \
+  tests/agentbench/test_summarize_first_completed.py \
+  tests/tools/test_export_program_config.py \
+  --basetemp .test-tmp-workflow-release --tb=short
+```
+
+覆盖阶段顺序、校准配置传递、已有 worker 的所有权、失败后停止后续步骤、服务异常退出、
+历史配置中非拟合参数的保留。总控完整流程同样尚未在 A3 和真实 Docker 评测环境上执行。
+本地还用假进程验证前台模式：benchmark 的退出码 7、router 的退出码 9 均传回调用方；
+九个 Shell 文件通过 `bash -n`。该检查未启动真实模型或 router。
+新增文件的 pre-commit Ruff hook 在安装隔离环境时也未完成；独立执行的 Ruff 检查与格式检查通过。

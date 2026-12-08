@@ -28,7 +28,7 @@ STAMP="$(date +%Y%m%d_%H%M%S)-$$"
 LOG_FILE="${LOG_DIR}/router-program-${STAMP}.log"
 cp -- "${PROGRAM_CONFIG_PATH}" "${LOG_FILE}.config.json"
 
-nohup env RUST_LOG=info "${ROUTER_BIN}" \
+COMMAND=(env RUST_LOG=info "${ROUTER_BIN}" \
     --host 0.0.0.0 \
     --port "${ROUTER_PORT}" \
     --worker-urls "${WORKER_URL_0}" \
@@ -37,8 +37,11 @@ nohup env RUST_LOG=info "${ROUTER_BIN}" \
     --prometheus-host 0.0.0.0 \
     --prometheus-port "${ROUTER_METRICS_PORT}" \
     --enable-program-scheduling \
-    --program-scheduling-config-json "${PROGRAM_CONFIG_JSON}" \
-    > "${LOG_FILE}" 2>&1 < /dev/null &
+    --program-scheduling-config-json "${PROGRAM_CONFIG_JSON}")
+if [[ "${FOREGROUND:-0}" == 1 ]]; then
+    exec "${COMMAND[@]}"
+fi
+nohup "${COMMAND[@]}" > "${LOG_FILE}" 2>&1 < /dev/null &
 ROUTER_PID=$!
 printf '%s\n' "${ROUTER_PID}" > "${LOG_FILE}.pid"
 printf 'PID=%s\nConfig=%s\nLog=%s\n' "${ROUTER_PID}" "${PROGRAM_CONFIG_PATH}" "${LOG_FILE}"
