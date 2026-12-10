@@ -3,6 +3,10 @@
 以下命令在 Linux Bash 中逐步执行，按所提供的 worker、benchmark、校准、router 和精度命令整理。
 准备好依赖后，可按本文件独立完成两套实验。所有 `.sh` 包装入口的功能在这里展开为直接命令。
 
+新增需求：基线跑 2N、TTL 跑 3N，并按基线同编号任务统计性能时，使用
+[按基线任务 ID 匹配统计](MATCH_BASELINE_TASKS.md) 中的 `--match-run` 命令。
+本手册下方保留此前的前 K 完成流程，不将它当作同编号任务的统计。
+
 | 场景 | benchmark 请求地址 | backend metrics |
 | --- | --- | --- |
 | 基线 | `http://127.0.0.1:8000` | `http://127.0.0.1:8000/metrics` |

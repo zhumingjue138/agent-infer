@@ -4,6 +4,9 @@
 
 逐条复制执行的完整命令见 [两场景手工命令手册](MANUAL_COMMANDS.md)。
 
+基线跑 2N、TTL 跑 3N，且要统计与基线完全相同任务编号的性能时，请使用
+[按基线任务 ID 匹配统计](MATCH_BASELINE_TASKS.md)。以下前 K 完成模式保留原语义。
+
 | 场景 | 请求路径 | 后端 metrics |
 | --- | --- | --- |
 | baseline | AgentBench → worker `8000` | worker `8000/metrics` |

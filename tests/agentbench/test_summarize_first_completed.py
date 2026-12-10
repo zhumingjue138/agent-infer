@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -13,7 +13,7 @@ from agentinfer.agentbench.benchkit.common import atomic_write_json
 from agentinfer.agentbench.benchkit.metrics.request import derive_session_topology
 from agentinfer.agentbench.request_proxy.request_trace import RequestFact
 from tests.helpers.marks import test_marks
-from tools.summarize_first_completed import main, summarize_first_completed
+from tools.summarize_first_completed import main, summarize_first_completed, summarize_matching_tasks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
 
@@ -220,3 +220,208 @@ def test_include_failed_selects_earliest_finishes_across_outcomes(
     assert metrics["failed_tasks"] == "2"
     assert metrics["run_wall_time_seconds"] == "6.0"
     assert metrics["requests"] == "4"
+
+
+def _finalize_match_fixture(run: Path) -> None:
+    rows = [json.loads(path.read_text(encoding="utf-8")) for path in (run / "tasks").glob("*/result.json")]
+    rows.sort(key=lambda row: row["task_position"])
+    atomic_write_json(
+        run / "manifest.json",
+        {
+            "schema_version": "1",
+            "run_id": run.name,
+            "status": "completed",
+            "created_at": _timestamp(0),
+            "finished_at": _timestamp(40),
+            "config": {"experiment": {"task_num": len(rows)}},
+        },
+    )
+    atomic_write_json(
+        run / "task_index.json",
+        {
+            "schema_version": "1",
+            "run_id": run.name,
+            "tasks": [
+                {key: row[key] for key in ("instance_id", "session_id", "task_position", "outcome")} for row in rows
+            ],
+        },
+    )
+
+
+def _matched_runs(tmp_path: Path) -> tuple[Path, Path]:
+    baseline = tmp_path / "baseline"
+    target = tmp_path / "ttl"
+    reference_specs = [(0, 18, "completed"), (0, 12, "failed"), (12, 22, "completed"), (18, 29, "failed")]
+    for i, (start, end, outcome) in enumerate(reference_specs):
+        _write_task(baseline, i, start, end, outcome)
+    target_specs = [
+        (12, 29, "failed"),
+        (12, 18, "completed"),
+        (18, 22, "completed"),
+        (22, 24, "completed"),
+        (0, 11, "completed"),
+        (0, 12, "completed"),
+    ]
+    for i, (start, end, outcome) in enumerate(target_specs):
+        _write_task(target, i, start, end, outcome)
+        path = target / "tasks" / f"task-{i}" / "result.json"
+        row = json.loads(path.read_text(encoding="utf-8"))
+        row["task_position"] = [5, 4, 3, 2, 0, 1][i]
+        row["session_id"] = f"ttl-session-{i}"
+        row["topology"]["session_id"] = row["session_id"]
+        atomic_write_json(path, row)
+    reference_facts = [_request(i, end - 1) for i, (_, end, _) in enumerate(reference_specs)]
+    target_facts = [
+        replace(
+            _request(i, end),
+            session_id=f"ttl-session-{i}",
+            started_at=_timestamp(end - latency),
+            latency_seconds=float(latency),
+            ttft_seconds=ttft,
+            input_tokens=10 if i < 4 else 10000,
+            output_tokens=4 if i < 4 else 4000,
+        )
+        for i, (end, latency, ttft) in enumerate(
+            [(28, 5, 0.1), (17, 2, 0.2), (21, 2, 0.3), (23, 1, 0.4), (10, 10, 0.9), (11, 11, 0.9)]
+        )
+    ]
+    for run, facts in [(baseline, reference_facts), (target, target_facts)]:
+        (run / "requests.jsonl").write_text(
+            "".join(json.dumps(asdict(fact)) + "\n" for fact in facts), encoding="utf-8"
+        )
+        _finalize_match_fixture(run)
+    return baseline, target
+
+
+def test_match_run_selects_baseline_ids_not_earliest_finishes_and_uses_target_sessions(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    old = summarize_first_completed(target, 4, include_failed=True)
+    assert {row["instance_id"] for row in old["selected_tasks"]} == {"task-4", "task-5", "task-1", "task-2"}
+    output = tmp_path / "matched.json"
+    assert main([str(target), "--match-run", str(baseline), "--output", str(output)]) == 0
+    summary = json.loads(output.read_text(encoding="utf-8"))
+    assert [row["instance_id"] for row in summary["selected_tasks"]] == ["task-0", "task-1", "task-2", "task-3"]
+    assert [row["task_position"] for row in summary["selected_tasks"]] == [5, 4, 3, 2]
+    assert [row["session_id"] for row in summary["selected_tasks"]] == [f"ttl-session-{i}" for i in range(4)]
+    assert summary["tasks"]["completed"] == 3
+    assert summary["tasks"]["failed"] == 1
+    assert summary["requests"]["requests"] == 4
+    assert summary["requests"]["input_tokens"] == 40
+    assert summary["requests"]["output_tokens"] == 16
+    assert summary["requests"]["latency_seconds"]["mean"] == 2.5
+    assert summary["requests"]["ttft_seconds"]["mean"] == pytest.approx(0.25)
+    assert summary["run_wall_time_seconds"] == 29
+    assert summary["output_token_throughput_per_second"] == pytest.approx(16 / 29)
+    assert summary["measurement_window"]["started_at"] == _timestamp(0)
+    assert summary["measurement_window"]["finished_at"] == _timestamp(29)
+    assert summary["selection"]["reference_task_count"] == summary["selection"]["selected_task_count"] == 4
+    assert summary["selection"]["target_task_count"] == 6
+    assert summary["selection"]["excluded_task_count"] == 2
+
+
+def test_match_run_has_the_same_metric_format_and_can_use_baseline_itself(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    source = summarize_matching_tasks(baseline, baseline)
+    assert source["tasks"]["completed"] == source["tasks"]["failed"] == 2
+    assert source["selection"]["excluded_task_count"] == 0
+    assert main([str(target), "--match-run", str(baseline), "--format", "metrics"]) == 0
+    metrics = dict(line.split(": ", 1) for line in capsys.readouterr().out.splitlines())
+    assert metrics["completed_tasks"] == "3"
+    assert metrics["failed_tasks"] == "1"
+    assert metrics["requests"] == "4"
+    assert metrics["output_tokens"] == "16"
+    assert metrics["run_wall_time_seconds"] == "29.0"
+    assert metrics["vllm_prefix_cache_hit_rate"] == "None"
+
+
+def test_match_run_reports_missing_ids_without_backfilling(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    (target / "tasks" / "task-0" / "result.json").unlink()
+    _finalize_match_fixture(target)
+    with pytest.raises(ValueError, match="missing 1 reference task IDs: task-0"):
+        summarize_matching_tasks(target, baseline)
+
+
+@pytest.mark.parametrize("side", ["baseline", "target"])
+def test_match_run_requires_both_runs_to_be_finalized(tmp_path: Path, side: str) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    run = baseline if side == "baseline" else target
+    path = run / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest.update(status="running", finished_at=None)
+    atomic_write_json(path, manifest)
+    with pytest.raises(ValueError, match="must be finalized"):
+        summarize_matching_tasks(target, baseline)
+
+
+def test_match_run_rejects_incomplete_reference_task_set(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    path = baseline / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["config"]["experiment"]["task_num"] = 5
+    atomic_write_json(path, manifest)
+    with pytest.raises(ValueError, match="expected configured task_num=5"):
+        summarize_matching_tasks(target, baseline)
+
+
+def test_match_run_rejects_duplicate_reference_ids(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    path = baseline / "task_index.json"
+    index = json.loads(path.read_text(encoding="utf-8"))
+    index["tasks"][1]["instance_id"] = index["tasks"][0]["instance_id"]
+    atomic_write_json(path, index)
+    with pytest.raises(ValueError, match="Duplicate instance_id in task index"):
+        summarize_matching_tasks(target, baseline)
+
+
+def test_match_run_rejects_shared_sessions_that_would_mix_unselected_requests(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    path = target / "tasks" / "task-4" / "result.json"
+    row = json.loads(path.read_text(encoding="utf-8"))
+    row["session_id"] = "ttl-session-0"
+    atomic_write_json(path, row)
+    _finalize_match_fixture(target)
+    with pytest.raises(ValueError, match="sessions must be nonempty and unique"):
+        summarize_matching_tasks(target, baseline)
+
+
+def test_match_run_requires_the_raw_request_trace(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    (target / "requests.jsonl").unlink()
+    with pytest.raises(FileNotFoundError, match="Request trace missing"):
+        summarize_matching_tasks(target, baseline)
+
+
+@pytest.mark.parametrize("extra", [["--count", "4"], ["--window-throughput"]])
+def test_match_run_rejects_conflicting_selection_or_all_traffic_window(
+    tmp_path: Path,
+    extra: list[str],
+) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        main([str(target), "--match-run", str(baseline), *extra])
+    assert exc.value.code == 2
+
+
+def test_match_run_rejects_missing_selected_finish_time(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    path = target / "tasks" / "task-0" / "result.json"
+    row = json.loads(path.read_text(encoding="utf-8"))
+    row["finished_at"] = ""
+    atomic_write_json(path, row)
+    with pytest.raises(ValueError, match="must be an ISO 8601 timestamp"):
+        summarize_matching_tasks(target, baseline)
+
+
+def test_match_run_rejects_nonterminal_reference_task(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    path = baseline / "tasks" / "task-0" / "result.json"
+    row = json.loads(path.read_text(encoding="utf-8"))
+    row["outcome"] = "running"
+    atomic_write_json(path, row)
+    _finalize_match_fixture(baseline)
+    with pytest.raises(ValueError, match="consistent terminal outcome"):
+        summarize_matching_tasks(target, baseline)
