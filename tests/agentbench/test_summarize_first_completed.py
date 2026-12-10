@@ -13,7 +13,8 @@ from agentinfer.agentbench.benchkit.common import atomic_write_json
 from agentinfer.agentbench.benchkit.metrics.request import derive_session_topology
 from agentinfer.agentbench.request_proxy.request_trace import RequestFact
 from tests.helpers.marks import test_marks
-from tools.summarize_first_completed import main, summarize_first_completed, summarize_matching_tasks
+from tools.summarize_first_completed import main, summarize_first_completed
+from tools.summarize_matching_tasks import main as match_main, summarize_matching_tasks
 
 pytestmark = test_marks(hardware="cpu", ci="ready")
 
@@ -298,7 +299,7 @@ def test_match_run_selects_baseline_ids_not_earliest_finishes_and_uses_target_se
     old = summarize_first_completed(target, 4, include_failed=True)
     assert {row["instance_id"] for row in old["selected_tasks"]} == {"task-4", "task-5", "task-1", "task-2"}
     output = tmp_path / "matched.json"
-    assert main([str(target), "--match-run", str(baseline), "--output", str(output)]) == 0
+    assert match_main([str(target), "--match-run", str(baseline), "--output", str(output)]) == 0
     summary = json.loads(output.read_text(encoding="utf-8"))
     assert [row["instance_id"] for row in summary["selected_tasks"]] == ["task-0", "task-1", "task-2", "task-3"]
     assert [row["task_position"] for row in summary["selected_tasks"]] == [5, 4, 3, 2]
@@ -327,7 +328,7 @@ def test_match_run_has_the_same_metric_format_and_can_use_baseline_itself(
     source = summarize_matching_tasks(baseline, baseline)
     assert source["tasks"]["completed"] == source["tasks"]["failed"] == 2
     assert source["selection"]["excluded_task_count"] == 0
-    assert main([str(target), "--match-run", str(baseline), "--format", "metrics"]) == 0
+    assert match_main([str(target), "--match-run", str(baseline), "--format", "metrics"]) == 0
     metrics = dict(line.split(": ", 1) for line in capsys.readouterr().out.splitlines())
     assert metrics["completed_tasks"] == "3"
     assert metrics["failed_tasks"] == "1"
@@ -402,7 +403,7 @@ def test_match_run_rejects_conflicting_selection_or_all_traffic_window(
 ) -> None:
     baseline, target = _matched_runs(tmp_path)
     with pytest.raises(SystemExit) as exc:
-        main([str(target), "--match-run", str(baseline), *extra])
+        match_main([str(target), "--match-run", str(baseline), *extra])
     assert exc.value.code == 2
 
 

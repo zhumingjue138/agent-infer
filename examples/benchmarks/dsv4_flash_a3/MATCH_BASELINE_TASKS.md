@@ -1,5 +1,8 @@
 # 按基线任务编号匹配 TTL 性能统计
 
+独立入口是 `tools/summarize_matching_tasks.py`，调用方式为 `python3 -m tools.summarize_matching_tasks`。
+原来的 `tools/summarize_first_completed.py` 保留前 K 完成任务统计用途。
+
 适用于这组实验：基线运行 2N 个任务、并发 N，TTL 运行 3N 个任务、并发 N。
 例如基线 256 个、TTL 384 个、并发均为 128。两份 run 已经完成，直接读取原始产物重新统计即可。
 
@@ -29,7 +32,7 @@ test -f "$RUN_TTL/task_index.json"
 基线也用这个入口，以保持和 TTL 相同的统计口径。基线匹配自己时会选入全部 2N 个任务。
 
 ```bash
-python3 -m tools.summarize_first_completed "$RUN_BASE" \
+python3 -m tools.summarize_matching_tasks "$RUN_BASE" \
   --match-run "$RUN_BASE" \
   --format metrics
 ```
@@ -39,7 +42,7 @@ python3 -m tools.summarize_first_completed "$RUN_BASE" \
 这里读 TTL 的耗时、请求和 token 数据，用基线提供需要匹配的 ID。
 
 ```bash
-python3 -m tools.summarize_first_completed "$RUN_TTL" \
+python3 -m tools.summarize_matching_tasks "$RUN_TTL" \
   --match-run "$RUN_BASE" \
   --format metrics
 ```
@@ -63,21 +66,21 @@ python3 -m tools.summarize_first_completed "$RUN_TTL" \
 mkdir -p "$RUN_BASE/performance/baseline-matched"
 mkdir -p "$RUN_TTL/performance/baseline-matched"
 
-python3 -m tools.summarize_first_completed "$RUN_BASE" \
+python3 -m tools.summarize_matching_tasks "$RUN_BASE" \
   --match-run "$RUN_BASE" \
   --format metrics \
   --output "$RUN_BASE/performance/baseline-matched/metrics.txt"
 
-python3 -m tools.summarize_first_completed "$RUN_TTL" \
+python3 -m tools.summarize_matching_tasks "$RUN_TTL" \
   --match-run "$RUN_BASE" \
   --format metrics \
   --output "$RUN_TTL/performance/baseline-matched/metrics.txt"
 
-python3 -m tools.summarize_first_completed "$RUN_BASE" \
+python3 -m tools.summarize_matching_tasks "$RUN_BASE" \
   --match-run "$RUN_BASE" \
   --output "$RUN_BASE/performance/baseline-matched/summary.json"
 
-python3 -m tools.summarize_first_completed "$RUN_TTL" \
+python3 -m tools.summarize_matching_tasks "$RUN_TTL" \
   --match-run "$RUN_BASE" \
   --output "$RUN_TTL/performance/baseline-matched/summary.json"
 ```
@@ -142,7 +145,8 @@ python3 -m tools.summarize_first_completed "$RUN_TTL" \
 ```
 
 它按 TTL 的结束顺序选择前 256 个，不能保证与基线 ID 一致。
-本次新需求应使用 `--match-run`；原手工手册、summarize.sh 和总控原有的前 K 模式仍保留原语义。
+本次新需求应使用 `tools.summarize_matching_tasks --match-run`。
+原手工手册、summarize.sh 和总控原有的前 K 模式仍保留原语义。
 此次新增的是离线性能匹配入口，没有自动改动 benchmark 的任务数量或精度评测对象。
 如另行比较精度，仍需独立核对评测清单，不能把旧的前 K 精度清单当成这批匹配 ID。
 
@@ -157,7 +161,7 @@ python -m pytest -q \
   tests/agentbench/test_summarize_first_completed.py \
   tests/tools/test_dsv4_flash_workflow.py \
   tests/tools/test_export_program_config.py \
-  --basetemp .test-tmp-baseline-match --tb=short
+  --basetemp .test-tmp-matching-rename --tb=short
 # 49 passed
 ```
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the AgentInfer project
 
-"""Show run metrics, earliest task results, or tasks matched to a baseline run."""
+"""Show one AgentBench run's metrics or summarize its earliest task results."""
 
 import argparse
 import json
@@ -11,7 +11,6 @@ from pathlib import Path
 
 from agentinfer.agentbench.agents.contracts import AgentRunOutcome
 from agentinfer.agentbench.benchkit.artifacts.task_index import load_task_results
-from agentinfer.agentbench.benchkit.artifacts.task_result import TaskResultArtifact
 from agentinfer.agentbench.benchkit.common import atomic_write_json, write_text
 from agentinfer.agentbench.benchkit.compare import _METRIC_SPECS, _VLLM_COMPONENTS, _extract, load_summary
 from agentinfer.agentbench.benchkit.metrics.request import RequestMetrics, aggregate_request_metrics, latency_stats
@@ -76,21 +75,6 @@ def summarize_first_completed(
     finished_tasks = [(_timestamp(task.finished_at, f"{task.instance_id}.finished_at"), task) for task in eligible]
     finished_tasks.sort(key=lambda row: (row[0], row[1].task_position, row[1].instance_id))
     selected = finished_tasks[:count]
-    return _summarize_selected(
-        run_dir, tasks, selected, window_throughput=window_throughput, include_throughput=include_throughput
-    )
-
-
-def _summarize_selected(
-    run_dir: Path,
-    tasks: list[TaskResultArtifact],
-    selected: list[tuple[datetime, TaskResultArtifact]],
-    *,
-    window_throughput: bool = False,
-    include_throughput: bool = False,
-    timing_metadata: bool = False,
-) -> dict[str, object]:
-    completed = [task for task in tasks if task.outcome == AgentRunOutcome.COMPLETED]
     selected_completed = sum(task.outcome == AgentRunOutcome.COMPLETED for _, task in selected)
     session_ids = {task.session_id for _, task in selected}
 
@@ -124,92 +108,14 @@ def _summarize_selected(
     }
     if include_throughput or window_throughput:
         start = min(_timestamp(task.started_at, f"{task.instance_id}.started_at") for task in tasks)
-        cutoff = max(finished_at for finished_at, _ in selected)
+        cutoff = selected[-1][0]
         seconds = (cutoff - start).total_seconds()
         if seconds <= 0:
             raise ValueError("The request window must have a positive duration")
         if include_throughput:
             summary.update(run_wall_time_seconds=seconds, **_throughput(requests, seconds))
-        if timing_metadata:
-            summary["measurement_window"] = {
-                "started_at": start.isoformat(),
-                "finished_at": cutoff.isoformat(),
-                "duration_seconds": seconds,
-                "origin": "earliest_task_started_at_in_target_run",
-                "cutoff": "latest_selected_task_finished_at",
-                "request_scope": "selected_task_sessions",
-            }
         if window_throughput:
             summary["window_throughput"] = _window_throughput(facts, start, cutoff, seconds)
-    return summary
-
-
-def _load_finalized_tasks(run_dir: Path) -> list[TaskResultArtifact]:
-    """Require a complete task index, including failed tasks, for offline matching."""
-    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict) or manifest.get("status") != "completed" or not manifest.get("finished_at"):
-        raise ValueError(f"Run must be finalized with status=completed before task matching: {run_dir}")
-    index = json.loads((run_dir / "task_index.json").read_text(encoding="utf-8"))
-    if not isinstance(index, dict) or index.get("schema_version") != "1":
-        raise ValueError(f"Unsupported task index: {run_dir}")
-    if index.get("run_id") != manifest.get("run_id"):
-        raise ValueError(f"Task index and manifest identify different runs: {run_dir}")
-    rows = index.get("tasks")
-    if (
-        not isinstance(rows, list)
-        or not rows
-        or any(
-            not isinstance(row, dict) or not isinstance(row.get("instance_id"), str) or not row["instance_id"]
-            for row in rows
-        )
-    ):
-        raise ValueError(f"Task index must contain nonempty instance IDs: {run_dir}")
-    ids = [row["instance_id"] for row in rows]
-    if len(ids) != len(set(ids)):
-        raise ValueError(f"Duplicate instance_id in task index: {run_dir}")
-    planned = manifest.get("config", {}).get("experiment", {}).get("task_num")
-    if planned is not None and (type(planned) is not int or planned < 1 or planned != len(ids)):
-        raise ValueError(f"Task index has {len(ids)} tasks, expected configured task_num={planned}: {run_dir}")
-    tasks = load_task_results(run_dir)
-    by_id = {task.instance_id: task for task in tasks}
-    if len(by_id) != len(tasks):
-        raise ValueError(f"Duplicate instance_id in task results: {run_dir}")
-    if set(by_id) != set(ids):
-        raise ValueError(f"Task index and result IDs differ: {run_dir}")
-    if len({task.session_id for task in tasks}) != len(tasks) or any(not task.session_id for task in tasks):
-        raise ValueError(f"Task sessions must be nonempty and unique for request attribution: {run_dir}")
-    for row in rows:
-        task = by_id[row["instance_id"]]
-        if task.outcome not in {"completed", "failed"} or row.get("outcome") != task.outcome:
-            raise ValueError(f"Task index/result status is not a consistent terminal outcome: {task.instance_id}")
-    return [by_id[instance_id] for instance_id in ids]
-
-
-def summarize_matching_tasks(run_dir: Path, reference_run: Path) -> dict[str, object]:
-    """Match the reference's entire task set by instance ID, irrespective of outcomes."""
-    reference = _load_finalized_tasks(reference_run)
-    tasks = _load_finalized_tasks(run_dir)
-    by_id = {task.instance_id: task for task in tasks}
-    requested = [task.instance_id for task in reference]
-    missing = [instance_id for instance_id in requested if instance_id not in by_id]
-    if missing:
-        raise ValueError(f"Target run is missing {len(missing)} reference task IDs: {', '.join(missing)}")
-    # Preserve baseline order for auditing. The cutoff is the latest selected finish.
-    selected = [
-        (_timestamp(by_id[instance_id].finished_at, f"{instance_id}.finished_at"), by_id[instance_id])
-        for instance_id in requested
-    ]
-    summary = _summarize_selected(run_dir, tasks, selected, include_throughput=True, timing_metadata=True)
-    summary["selection"] = {
-        "mode": "match_run",
-        "reference_run": str(reference_run.resolve()),
-        "reference_task_count": len(requested),
-        "selected_task_count": len(selected),
-        "target_task_count": len(tasks),
-        "excluded_task_count": len(tasks) - len(selected),
-        "reference_instance_ids": requested,
-        "includes_failed_tasks": True,
-    }
     return summary
 
 
@@ -234,14 +140,8 @@ def _render_metrics(summary: dict[str, object]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("run_dir", type=Path, help="AgentBench run directory")
-    selection = parser.add_mutually_exclusive_group()
-    selection.add_argument(
+    parser.add_argument(
         "--count", type=int, help="Number of tasks to select by finish time (omit for whole-run metrics)"
-    )
-    selection.add_argument(
-        "--match-run",
-        type=Path,
-        help="Select all instance IDs from this finalized baseline run, including failed tasks",
     )
     parser.add_argument("--include-failed", action="store_true", help="Count failed and timed-out tasks toward --count")
     parser.add_argument("--format", choices=("json", "metrics"), default="json", help="Output JSON or compare metrics")
@@ -252,18 +152,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Include all requests that finish between the first task start and the selected cutoff",
     )
     args = parser.parse_args(argv)
-    if args.match_run is not None and args.window_throughput:
-        parser.error("--window-throughput includes other tasks and cannot be combined with --match-run")
-    if (
-        args.count is None
-        and args.match_run is None
-        and (args.format != "metrics" or args.window_throughput or args.include_failed)
-    ):
-        parser.error("--count or --match-run is required unless displaying whole-run metrics")
+    if args.count is None and (args.format != "metrics" or args.window_throughput or args.include_failed):
+        parser.error("--count is required unless displaying whole-run metrics")
     try:
-        if args.match_run is not None:
-            summary = summarize_matching_tasks(args.run_dir, args.match_run)
-        elif args.count is None:
+        if args.count is None:
             summary = load_summary(args.run_dir)
         else:
             summary = summarize_first_completed(
