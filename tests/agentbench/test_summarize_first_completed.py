@@ -426,3 +426,86 @@ def test_match_run_rejects_nonterminal_reference_task(tmp_path: Path) -> None:
     _finalize_match_fixture(baseline)
     with pytest.raises(ValueError, match="consistent terminal outcome"):
         summarize_matching_tasks(target, baseline)
+
+
+def test_match_run_uses_the_baseline_finish_window_not_the_target_finish_window(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    original = summarize_first_completed(baseline, 2, include_failed=True, include_throughput=True)
+    source = summarize_matching_tasks(baseline, baseline, reference_count=2)
+    summary = summarize_matching_tasks(target, baseline, reference_count=2)
+    ids = [task["instance_id"] for task in original["selected_tasks"]]
+    assert ids == ["task-1", "task-0"]
+    assert [task["instance_id"] for task in source["selected_tasks"]] == ids
+    assert [task["instance_id"] for task in summary["selected_tasks"]] == ids
+    assert [task["session_id"] for task in summary["selected_tasks"]] == ["ttl-session-1", "ttl-session-0"]
+    assert source["requests"] == original["requests"]
+    assert source["tasks"] == original["tasks"]
+    assert source["run_wall_time_seconds"] == original["run_wall_time_seconds"] == 18
+    assert summary["tasks"]["completed"] == summary["tasks"]["failed"] == 1
+    assert summary["requests"]["requests"] == 2
+    assert summary["requests"]["input_tokens"] == 20
+    assert summary["requests"]["output_tokens"] == 8
+    assert summary["run_wall_time_seconds"] == 29
+    assert summary["output_token_throughput_per_second"] == pytest.approx(8 / 29)
+    assert summary["selection"]["reference_total_task_count"] == 4
+    assert summary["selection"]["reference_task_count"] == 2
+    assert summary["selection"]["reference_selection"] == "first_completed"
+
+
+def test_match_run_reference_window_cli_writes_matching_ids(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    output = tmp_path / "reference-window.json"
+    assert (
+        match_main([str(target), "--match-run", str(baseline), "--reference-count", "2", "--output", str(output)]) == 0
+    )
+    summary = json.loads(output.read_text(encoding="utf-8"))
+    assert summary["selection"]["reference_instance_ids"] == ["task-1", "task-0"]
+    assert summary["selection"]["selected_task_count"] == 2
+    assert summary["selection"]["excluded_task_count"] == 4
+
+
+def test_match_run_reference_window_breaks_finish_ties_like_the_original_tool(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    path = baseline / "tasks" / "task-0" / "result.json"
+    row = json.loads(path.read_text(encoding="utf-8"))
+    row.update(finished_at=_timestamp(12), duration_seconds=12.0)
+    atomic_write_json(path, row)
+    original = summarize_first_completed(baseline, 1, include_failed=True)
+    summary = summarize_matching_tasks(target, baseline, reference_count=1)
+    assert [task["instance_id"] for task in original["selected_tasks"]] == ["task-0"]
+    assert summary["selection"]["reference_instance_ids"] == ["task-0"]
+
+
+@pytest.mark.parametrize("count", [0, -1, 5])
+def test_match_run_rejects_invalid_or_insufficient_reference_count(tmp_path: Path, count: int) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    with pytest.raises(
+        ValueError, match="--reference-count must be at least 1|Requested 5 finished reference tasks, found 4"
+    ):
+        summarize_matching_tasks(target, baseline, reference_count=count)
+
+
+def test_match_run_reference_window_does_not_require_unselected_ids_in_target(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    (target / "tasks" / "task-3" / "result.json").unlink()
+    _finalize_match_fixture(target)
+    summary = summarize_matching_tasks(target, baseline, reference_count=2)
+    assert summary["selection"]["reference_instance_ids"] == ["task-1", "task-0"]
+
+
+def test_match_run_reference_window_still_rejects_missing_selected_ids(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    (target / "tasks" / "task-1" / "result.json").unlink()
+    _finalize_match_fixture(target)
+    with pytest.raises(ValueError, match="missing 1 reference task IDs: task-1"):
+        summarize_matching_tasks(target, baseline, reference_count=2)
+
+
+def test_match_run_reference_window_rejects_missing_reference_finish_time(tmp_path: Path) -> None:
+    baseline, target = _matched_runs(tmp_path)
+    path = baseline / "tasks" / "task-0" / "result.json"
+    row = json.loads(path.read_text(encoding="utf-8"))
+    row["finished_at"] = ""
+    atomic_write_json(path, row)
+    with pytest.raises(ValueError, match="must be an ISO 8601 timestamp"):
+        summarize_matching_tasks(target, baseline, reference_count=2)

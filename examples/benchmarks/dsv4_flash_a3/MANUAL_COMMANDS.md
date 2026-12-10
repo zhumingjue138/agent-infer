@@ -7,6 +7,9 @@
 [按基线任务 ID 匹配统计](MATCH_BASELINE_TASKS.md) 中的 `tools.summarize_matching_tasks --match-run` 命令。
 本手册下方保留此前的前 K 完成流程，不将它当作同编号任务的统计。
 
+基线若也只统计最早结束的 2N 个任务，在匹配入口加 `--reference-count 256`，
+先取基线窗口，再匹配 TTL 的相同 ID；完整命令见上述文档第 8 节。
+
 若需按开始时间取前 2N 个任务统计性能，另见
 [按开始时间统计](FIRST_STARTED_TASKS.md) 的 `tools.summarize_first_started --count 256` 命令。
 

@@ -8,6 +8,9 @@
 [按基线任务 ID 匹配统计](MATCH_BASELINE_TASKS.md) 的独立入口 `tools.summarize_matching_tasks`。
 以下 `tools.summarize_first_completed` 的前 K 完成模式保留原语义。
 
+如果基线也是跑 3N、只统计最早结束的 2N 个任务，在匹配命令中加 `--reference-count 256`，
+先确定基线窗口再匹配 TTL；具体命令见上述文档第 8 节。
+
 需要按开始时间取前 2N 个任务的性能时，使用
 [按开始时间统计](FIRST_STARTED_TASKS.md) 的独立入口 `tools.summarize_first_started --count 256`。
 

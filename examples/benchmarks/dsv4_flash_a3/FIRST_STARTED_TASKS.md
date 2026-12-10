@@ -95,7 +95,7 @@ wall 的终点不是“第 K 个开始任务的开始时间”，也不是排序
 | --- | --- |
 | tools.summarize_first_completed | 按结束时间取前 K 个；包含失败时需加 --include-failed |
 | tools.summarize_first_started | 按开始时间取前 K 个，始终包含失败/超时 |
-| tools.summarize_matching_tasks | 从目标 run 中匹配基线全部 instance_id，与开始/结束顺序无关 |
+| tools.summarize_matching_tasks | 匹配基线全部 ID，或通过 --reference-count 取基线最早结束窗口再匹配相同 ID |
 
 按开始时间取前 2N，仍不保证与基线的 2N 个任务 ID 一致。
 如需严格对齐任务编号，使用 [按基线任务 ID 匹配统计](MATCH_BASELINE_TASKS.md)。

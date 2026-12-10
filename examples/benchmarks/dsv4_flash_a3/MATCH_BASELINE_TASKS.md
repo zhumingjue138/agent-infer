@@ -6,8 +6,11 @@
 适用于这组实验：基线运行 2N 个任务、并发 N，TTL 运行 3N 个任务、并发 N。
 例如基线 256 个、TTL 384 个、并发均为 128。两份 run 已经完成，直接读取原始产物重新统计即可。
 
-统计集合由基线整轮的 `instance_id` 决定。TTL 中结束最早的 256 个任务可能是另一批 ID，
+默认统计集合由基线整轮的 `instance_id` 决定。TTL 中结束最早的 256 个任务可能是另一批 ID，
 本模式会从 TTL 结果中逐个匹配基线的全部 ID，包含两边各自的 completed 和 failed 任务。
+
+若基线也运行了 3N 个任务、只统计最早结束的 2N 个，可加 `--reference-count 256`，
+先选出基线窗口，再从 TTL 匹配相同 ID；完整命令见第 8 节。
 
 ## 1. 设置已有 run 路径
 
@@ -54,8 +57,8 @@ python3 -m tools.summarize_matching_tasks "$RUN_TTL" \
 - 基线有 256 个任务时，TTL 选入的 completed_tasks 与 failed_tasks 之和必须为 256。
 - 基线中 failed 的 ID 也保留；该任务在 TTL 中可以是 completed，也可以是 failed。
 - TTL 中没有对应 ID 时会报出缺失编号，不会用其他更早结束或成功的任务补齐。
-- 基线目录中的全部任务都是参考集合；如果误传了一个 384 任务基线，工具会匹配那 384 个 ID，不会猜测 256。
-- 不要同时写 `--count`。匹配模式不需要 `--include-failed`，因为全部基线 ID 均参与匹配。
+- 未指定 `--reference-count` 时，基线目录中的全部任务都是参考集合；384 任务基线会匹配 384 个 ID，不会猜测 256。
+- 不要同时写 `--count`；限制基线窗口使用 `--reference-count`。无需 `--include-failed`，失败和超时任务始终保留名额。
 - 匹配模式不接受 `--window-throughput`，该扩展会统计其他在途任务的请求，与当前同编号任务集合的口径不同。
 
 ## 4. 保存文本指标和带清单的 JSON
@@ -166,3 +169,92 @@ python -m pytest -q \
 ```
 
 上述测试使用合成原始产物验证选择和重算逻辑。尚未对实际 A3 run 执行本次匹配统计，本文不包含实测性能结论。
+
+## 8. 基线也只统计最早结束的 2N 个任务
+
+例如基线和 TTL 各跑 384 个任务、并发 128，但基线性能只统计最早结束的 256 个任务。
+此时匹配基线整轮 384 个 ID 不符合要求，需使用新增的 `--reference-count 256`。
+
+以下选择口径与旧命令 `tools.summarize_first_completed --count 256 --include-failed` 一致：
+按基线的 finished_at 排序，结束时间并列时按 task_position、instance_id 排序，失败和超时任务也占名额。
+先固定这 256 个基线 ID，再匹配 TTL 的同编号任务；不再按 TTL 的开始或结束时间重新选择。
+“最早结束”包含 completed 和 failed，不表示只取 outcome=completed。
+
+两份 run 均完整结束后，在仓库根目录执行：
+
+```bash
+RUN_BASE="$PWD/results/your-baseline-384x128-run"
+RUN_TTL="$PWD/results/your-ttl-384x128-run"
+COUNT=256
+
+# 基线：取基线最早结束的 256 个任务。
+python3 -m tools.summarize_matching_tasks "$RUN_BASE" \
+  --match-run "$RUN_BASE" \
+  --reference-count "$COUNT" \
+  --format metrics
+
+# TTL：匹配上述基线窗口的相同 task ID，统计 TTL 自身的数据。
+python3 -m tools.summarize_matching_tasks "$RUN_TTL" \
+  --match-run "$RUN_BASE" \
+  --reference-count "$COUNT" \
+  --format metrics
+```
+
+基线沿用原性能命令也可；上面同时列出新入口，便于两边使用一致的 wall 和吞吐口径。
+若基线整轮本来只有 256 个任务，指定 256 仍会选入全部任务。
+
+可以保存两边 JSON 来核对所选 ID，并与原来的基线窗口对照：
+
+```bash
+BASE_PERF="$RUN_BASE/performance/first-finished-$COUNT-matched"
+TTL_PERF="$RUN_TTL/performance/baseline-first-finished-$COUNT-matched"
+mkdir -p "$BASE_PERF" "$TTL_PERF"
+
+python3 -m tools.summarize_first_completed "$RUN_BASE" \
+  --count "$COUNT" \
+  --include-failed \
+  --output "$BASE_PERF/original-window.json"
+
+python3 -m tools.summarize_matching_tasks "$RUN_BASE" \
+  --match-run "$RUN_BASE" \
+  --reference-count "$COUNT" \
+  --output "$BASE_PERF/summary.json"
+
+python3 -m tools.summarize_matching_tasks "$RUN_TTL" \
+  --match-run "$RUN_BASE" \
+  --reference-count "$COUNT" \
+  --output "$TTL_PERF/summary.json"
+
+python3 - "$BASE_PERF/original-window.json" "$BASE_PERF/summary.json" \
+  "$TTL_PERF/summary.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+reports = [json.loads(Path(path).read_text(encoding="utf-8")) for path in sys.argv[1:]]
+ids = [[task["instance_id"] for task in report["selected_tasks"]] for report in reports]
+assert ids[0] == ids[1] == ids[2], "原基线窗口、匹配基线窗口与 TTL 的任务 ID 不一致"
+print("三份任务 ID 一致，数量", len(ids[0]))
+print("TTL 时间范围", reports[2]["measurement_window"])
+PY
+```
+
+JSON 的 selection.reference_selection 为 first_completed；reference_total_task_count 是基线整轮任务数，
+reference_task_count 是从中选取的窗口任务数，reference_instance_ids 是实际用于匹配的 ID。
+TTL 缺少窗口内任一 ID 时会报错；基线任务不足指定数量也会报错，不会补其他任务。
+wall 仍按各 run 最早任务开始到其匹配任务中最晚结束计算，不能直接使用基线的截止时间作为 TTL 的截止时间。
+本参数仅用于性能统计，不自动更改精度评测清单。
+
+扩展后的本地 CPU 验证命令如下，包含旧模式、开始时间模式和本次基线窗口匹配的回归测试：
+
+```bash
+python -m pytest -q \
+  tests/agentbench/test_summarize_first_completed.py \
+  tests/agentbench/test_summarize_first_started.py \
+  tests/tools/test_dsv4_flash_workflow.py \
+  tests/tools/test_export_program_config.py \
+  --basetemp .test-tmp-reference-window --tb=short
+# 77 passed
+```
+
+本次验证使用合成产物，尚未对真实 A3 run 执行统计。

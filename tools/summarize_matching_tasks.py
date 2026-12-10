@@ -130,12 +130,26 @@ def _load_finalized_tasks(run_dir: Path) -> list[TaskResultArtifact]:
     return [by_id[instance_id] for instance_id in ids]
 
 
-def summarize_matching_tasks(run_dir: Path, reference_run: Path) -> dict[str, object]:
-    """Match the reference's entire task set by instance ID, irrespective of outcomes."""
+def summarize_matching_tasks(
+    run_dir: Path, reference_run: Path, *, reference_count: int | None = None
+) -> dict[str, object]:
+    """Match all reference IDs or its earliest-finished cohort, including failures."""
+    if reference_count is not None and reference_count < 1:
+        raise ValueError("--reference-count must be at least 1")
     reference = _load_finalized_tasks(reference_run)
+    reference_selected = reference
+    if reference_count is not None:
+        if len(reference) < reference_count:
+            raise ValueError(
+                f"Requested {reference_count} finished reference tasks, found {len(reference)} in {reference_run}"
+            )
+        # Match the original --count K --include-failed ordering exactly.
+        finished = [(_timestamp(task.finished_at, f"{task.instance_id}.finished_at"), task) for task in reference]
+        finished.sort(key=lambda row: (row[0], row[1].task_position, row[1].instance_id))
+        reference_selected = [task for _, task in finished[:reference_count]]
     tasks = _load_finalized_tasks(run_dir)
     by_id = {task.instance_id: task for task in tasks}
-    requested = [task.instance_id for task in reference]
+    requested = [task.instance_id for task in reference_selected]
     missing = [instance_id for instance_id in requested if instance_id not in by_id]
     if missing:
         raise ValueError(f"Target run is missing {len(missing)} reference task IDs: {', '.join(missing)}")
@@ -149,6 +163,8 @@ def summarize_matching_tasks(run_dir: Path, reference_run: Path) -> dict[str, ob
         "mode": "match_run",
         "reference_run": str(reference_run.resolve()),
         "reference_task_count": len(requested),
+        "reference_total_task_count": len(reference),
+        "reference_selection": "first_completed" if reference_count is not None else "all_tasks",
         "selected_task_count": len(selected),
         "target_task_count": len(tasks),
         "excluded_task_count": len(tasks) - len(selected),
@@ -180,13 +196,18 @@ def main(argv: list[str] | None = None) -> int:
         "--match-run",
         type=Path,
         required=True,
-        help="Finalized baseline run supplying the entire instance ID set, including failures",
+        help="Finalized baseline run supplying instance IDs, including failures",
+    )
+    parser.add_argument(
+        "--reference-count",
+        type=int,
+        help="Match the baseline's first K tasks by finish time, including failures (default: all baseline tasks)",
     )
     parser.add_argument("--format", choices=("json", "metrics"), default="json")
     parser.add_argument("--output", type=Path, help="Write to this path instead of stdout")
     args = parser.parse_args(argv)
     try:
-        summary = summarize_matching_tasks(args.run_dir, args.match_run)
+        summary = summarize_matching_tasks(args.run_dir, args.match_run, reference_count=args.reference_count)
         if args.format == "metrics":
             output = _render_metrics(summary)
             if args.output is None:
