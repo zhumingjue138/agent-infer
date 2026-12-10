@@ -8,6 +8,9 @@
 [按基线任务 ID 匹配统计](MATCH_BASELINE_TASKS.md) 的独立入口 `tools.summarize_matching_tasks`。
 以下 `tools.summarize_first_completed` 的前 K 完成模式保留原语义。
 
+需要按开始时间取前 2N 个任务的性能时，使用
+[按开始时间统计](FIRST_STARTED_TASKS.md) 的独立入口 `tools.summarize_first_started --count 256`。
+
 | 场景 | 请求路径 | 后端 metrics |
 | --- | --- | --- |
 | baseline | AgentBench → worker `8000` | worker `8000/metrics` |

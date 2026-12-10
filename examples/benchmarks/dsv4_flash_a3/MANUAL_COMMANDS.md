@@ -7,6 +7,9 @@
 [按基线任务 ID 匹配统计](MATCH_BASELINE_TASKS.md) 中的 `tools.summarize_matching_tasks --match-run` 命令。
 本手册下方保留此前的前 K 完成流程，不将它当作同编号任务的统计。
 
+若需按开始时间取前 2N 个任务统计性能，另见
+[按开始时间统计](FIRST_STARTED_TASKS.md) 的 `tools.summarize_first_started --count 256` 命令。
+
 | 场景 | benchmark 请求地址 | backend metrics |
 | --- | --- | --- |
 | 基线 | `http://127.0.0.1:8000` | `http://127.0.0.1:8000/metrics` |
