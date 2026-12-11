@@ -134,6 +134,9 @@ The bootstrap and nightly group use the same `NIGHTLY=1` or `nightly-test` condi
 `nightly-test` is a GitHub PR trigger label; `nightly` is a pytest marker. The trigger label starts the
 pipeline, while pytest markers select the cases inside its jobs. Both `ready` and `nightly` markers are registered.
 
+The CPU UT coverage job runs when `NIGHTLY=1`. Its log shows coverage and missing lines, and Buildkite
+stores the compressed XML report as `test-results/nightly-ut/coverage.xml.gz`.
+
 Ordinary PR builds and main-branch pushes do not run nightly without these conditions.
 The `ready` and `nightly-test` labels select their pipelines independently. When both labels are present,
 both pipelines run in the same build; execution order follows their dependencies and agent availability.
@@ -154,8 +157,9 @@ root and ordinary users. It maps `https://github.com/astropy/astropy.git` to the
 `astropy/astropy.git`. Outside Buildkite, leave the argument unset to use GitHub directly, or set it before building
 for your own mirror. The setting is applied after the agent dependency layers, so those layers
 remain cached. It controls runtime repository fetches; the ZCode build keeps its separate `ZCODE_REPOSITORY` argument.
-The shared GPU and CPU image builds do not set step-level timeouts;
-ready accuracy allows 30 minutes and each nightly accuracy job allows 90 minutes.
+The shared GPU and CPU image builds do not set step-level timeouts.
+Ready accuracy jobs allow up to 30 minutes. Nightly baseline accuracy allows 120 minutes,
+and nightly AgentInfer accuracy allows 90 minutes.
 The nightly file retains the trigger condition on its outer group. Upload it through the bootstrap,
 which supplies the shared `ci-image` dependency and image metadata.
 
